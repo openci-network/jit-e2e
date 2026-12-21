@@ -1,2 +1,3 @@
 # jit-e2e
-OpenCI JIT runner end-to-end check (runs-on: openci-2vcpu)
+
+End-to-end check for OpenCI JIT runners: switch `runs-on` to `openci-2vcpu` and the job runs on an OpenCI runner.
