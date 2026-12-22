@@ -18,3 +18,5 @@ jobs:
           EOF
       - name: runner info
         run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+      - name: hold
+        run: sleep 240
