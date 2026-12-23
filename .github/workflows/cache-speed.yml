@@ -1,0 +1,26 @@
+name: cache-speed
+on:
+  push:
+    branches: [cache-speed]
+permissions:
+  contents: read
+  actions: write
+jobs:
+  speed:
+    runs-on: [self-hosted, speed-trial-gh]
+    timeout-minutes: 15
+    steps:
+      - run: mkdir -p s l && head -c 104857600 /dev/urandom > s/f && head -c 1073741824 /dev/urandom > l/f && nproc && df -h .
+      - uses: actions/cache/save@v4
+        with: { path: s, key: "speed-s-${{ github.run_id }}" }
+      - run: rm -rf s
+      - uses: actions/cache/restore@v4
+        with: { path: s, key: "speed-s-${{ github.run_id }}", fail-on-cache-miss: true }
+      - uses: actions/cache/save@v4
+        with: { path: l, key: "speed-l-${{ github.run_id }}" }
+      - run: rm -rf l
+      - uses: actions/cache/restore@v4
+        with: { path: l, key: "speed-l-${{ github.run_id }}", fail-on-cache-miss: true }
+      - run: rm -rf l
+      - uses: actions/cache/restore@v4
+        with: { path: l, key: "speed-l-${{ github.run_id }}", fail-on-cache-miss: true }
