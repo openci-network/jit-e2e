@@ -5,7 +5,7 @@ on:
     branches: [main]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: openci-2vcpu
     steps:
       - uses: actions/checkout@v4
       - name: unit test
