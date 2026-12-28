@@ -3,27 +3,29 @@ on:
   push:
     branches: [check/tools]
 jobs:
-  tools:
+  measure:
     runs-on: openci-2vcpu
-    timeout-minutes: 5
+    timeout-minutes: 12
     steps:
-      - name: list
+      - name: measure
+        shell: bash
         run: |
           set +e
-          . /etc/os-release; echo "TOOL os $PRETTY_NAME"; echo "TOOL cpu $(nproc)"; free -m | sed -n 2p; df -h | grep -vE 'tmpfs|udev'; id
-          for t in rustup cargo rustc gcc g++ clang cmake make pkg-config protoc node npm yarn pnpm python3 pip3 pipx uv go java mvn gradle ruby php dotnet docker gh git curl wget jq unzip zip 7z xz zstd tar rsync sqlite3 psql bwrap sudo apt-get shellcheck yq aws brew google-chrome chromium; do p=$(command -v $t); [ -n "$p" ] && echo "HAVE $t" || echo "MISSING $t"; done
-          sudo -n true && echo "TOOL sudo-ok"; sudo docker info >/dev/null 2>&1 && echo "TOOL docker-daemon-ok" || echo "TOOL docker-daemon-NO"
-          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; unshare -Ur true && echo "TOOL userns-ok"
-          ls -d /data /opt/hostedtoolcache "$HOME/.cargo" 2>&1; echo "TOOL home $HOME RUNNER_TOOL_CACHE=$RUNNER_TOOL_CACHE"
-  github:
-    runs-on: ubuntu-24.04
-    timeout-minutes: 5
-    steps:
-      - name: list
-        run: |
-          set +e
-          . /etc/os-release; echo "TOOL os $PRETTY_NAME"; echo "TOOL cpu $(nproc)"; free -m | sed -n 2p; df -h | grep -vE 'tmpfs|udev'; id
-          for t in rustup cargo rustc gcc g++ clang cmake make pkg-config protoc node npm yarn pnpm python3 pip3 pipx uv go java mvn gradle ruby php dotnet docker gh git curl wget jq unzip zip 7z xz zstd tar rsync sqlite3 psql bwrap sudo apt-get shellcheck yq aws brew google-chrome chromium; do p=$(command -v $t); [ -n "$p" ] && echo "HAVE $t" || echo "MISSING $t"; done
-          sudo -n true && echo "TOOL sudo-ok"; sudo docker info >/dev/null 2>&1 && echo "TOOL docker-daemon-ok" || echo "TOOL docker-daemon-NO"
-          cat /proc/sys/kernel/apparmor_restrict_unprivileged_userns; sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0; unshare -Ur true && echo "TOOL userns-ok"
-          ls -d /data /opt/hostedtoolcache "$HOME/.cargo" 2>&1; echo "TOOL home $HOME RUNNER_TOOL_CACHE=$RUNNER_TOOL_CACHE"
+          el() { local s=$(date +%s.%N); "$@" > /tmp/el.log 2>&1; local c=$?; echo "M $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{printf "%.1f",b-a}')s exit=$c :: $*" | cut -c1-200; [ $c = 0 ] || tail -3 /tmp/el.log; }
+          free -m; df -hT / /data . ; lsblk; du -xsh /data/* 2>/dev/null; uname -r; ls /dev/mapper; swapon --show
+          el curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh
+          el sh /tmp/rustup.sh -y --profile minimal --default-toolchain none
+          export PATH="$HOME/.cargo/bin:$PATH"
+          el rustup toolchain install stable --profile minimal -c clippy -c rustfmt
+          du -sh "$HOME/.rustup" "$HOME/.cargo"
+          el apt-get update
+          el apt-get install -y --no-install-recommends cryptsetup-bin
+          modprobe dm_crypt; echo "M modprobe dm_crypt=$?"; grep -c dm_crypt /proc/modules; dmsetup targets
+          fallocate -l 12G /data/s.img; L=$(losetup -f --show /data/s.img); echo "M loop $L"
+          head -c 64 /dev/urandom | cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file - "$L" sc; echo "M crypt=$?"
+          el mkfs.ext4 -q -O ^has_journal -E lazy_itable_init=1 /dev/mapper/sc
+          mkdir -p /sc; mount /dev/mapper/sc /sc; echo "M mount=$?"; df -hT /sc
+          el dd if=/dev/zero of=/sc/z bs=1M count=3000 conv=fdatasync
+          el dd if=/dev/zero of=/data/z bs=1M count=3000 conv=fdatasync
+          el apt-get install -y --no-install-recommends cmake clang wget rsync zstd p7zip-full sqlite3 shellcheck
+          umount /sc; cryptsetup close sc; losetup -d $L; rm -f /data/s.img /data/z; df -h / /data
