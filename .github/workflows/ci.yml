@@ -49,7 +49,7 @@ jobs:
   # the light checks, and a `verify/quick/**` push (scripts/gh-verify.sh --quick) runs clippy alone.
   # Marking the PR ready fires `ready_for_review`, which runs the full set on the same head.
   clippy:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 90
     permissions:
       contents: read
@@ -78,7 +78,7 @@ jobs:
         run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
 
   build:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 90
     if: ${{ !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     steps:
@@ -97,7 +97,7 @@ jobs:
   # MIT build profile of `mhc` (docs/MIT-PROFILE.md): maho-cli without its default `omo` feature
   # links no crate under crates/omo/** (LicenseRef-SUL-1.0) and still chats and runs builtin tools.
   mit-profile:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 90
     if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     env:
@@ -137,7 +137,7 @@ jobs:
         run: df -h / && du -sh target 2>/dev/null || true
 
   deny:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 20
     if: ${{ !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     steps:
@@ -149,7 +149,7 @@ jobs:
   # license audit and the sync-upstream test finish in seconds, so they share one
   # job (one runner slot) instead of one each. Not a required check.
   repo-checks:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 20
     if: ${{ github.event_name != 'merge_group' && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     steps:
@@ -167,7 +167,7 @@ jobs:
   # One job building every test binary filled the runner disk (`No space left on device`), so
   # each shard builds and runs only its own crates; scripts/ci-shard.py covers every member once.
   test:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 45
     if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     strategy:
@@ -212,7 +212,7 @@ jobs:
     name: ${{ (github.event.pull_request.draft || startsWith(github.ref, 'refs/heads/verify/quick/')) && 'tests-not-run' || 'tests' }}
     needs: test
     if: always()
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 5
     steps:
       - name: every test shard passed (or this run has none)
@@ -317,7 +317,7 @@ jobs:
         run: cargo nextest run --locked --no-fail-fast $CRATES
 
   pins:
-    runs-on: ubuntu-24.04
+    runs-on: openci-2vcpu
     timeout-minutes: 10
     if: ${{ !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     steps:
