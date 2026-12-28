@@ -3,29 +3,36 @@ on:
   push:
     branches: [check/tools]
 jobs:
-  measure:
+  tools:
     runs-on: openci-2vcpu
-    timeout-minutes: 12
+    timeout-minutes: 10
     steps:
-      - name: measure
-        shell: bash
+      - shell: bash
         run: |
           set +e
-          el() { local s=$(date +%s.%N); "$@" > /tmp/el.log 2>&1; local c=$?; echo "M $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{printf "%.1f",b-a}')s exit=$c :: $*" | cut -c1-200; [ $c = 0 ] || tail -3 /tmp/el.log; }
-          free -m; df -hT / /data . ; lsblk; du -xsh /data/* 2>/dev/null; uname -r; ls /dev/mapper; swapon --show
-          el curl -fsSL https://sh.rustup.rs -o /tmp/rustup.sh
-          el sh /tmp/rustup.sh -y --profile minimal --default-toolchain none
-          export PATH="$HOME/.cargo/bin:$PATH"
-          el rustup toolchain install stable --profile minimal -c clippy -c rustfmt
-          du -sh "$HOME/.rustup" "$HOME/.cargo"
-          el apt-get update
-          el apt-get install -y --no-install-recommends cryptsetup-bin
-          modprobe dm_crypt; echo "M modprobe dm_crypt=$?"; grep -c dm_crypt /proc/modules; dmsetup targets
-          fallocate -l 12G /data/s.img; L=$(losetup -f --show /data/s.img); echo "M loop $L"
-          head -c 64 /dev/urandom | cryptsetup open --type plain --cipher aes-xts-plain64 --key-size 512 --key-file - "$L" sc; echo "M crypt=$?"
-          el mkfs.ext4 -q -O ^has_journal -E lazy_itable_init=1 /dev/mapper/sc
-          mkdir -p /sc; mount /dev/mapper/sc /sc; echo "M mount=$?"; df -hT /sc
-          el dd if=/dev/zero of=/sc/z bs=1M count=3000 conv=fdatasync
-          el dd if=/dev/zero of=/data/z bs=1M count=3000 conv=fdatasync
-          el apt-get install -y --no-install-recommends cmake clang wget rsync zstd p7zip-full sqlite3 shellcheck
-          umount /sc; cryptsetup close sc; losetup -d $L; rm -f /data/s.img /data/z; df -h / /data
+          set -u
+          RD=$(mktemp -d /run/oc.XXXX); chmod 700 $RD; MNT=$(mktemp -d /mnt/oc.XXXX); mkdir -p $MNT/home; s=$(date +%s.%N)
+          install_rust() {
+            curl -fsSL -m 120 --retry 2 -o "$RD/rustup-init" "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init" || return 1
+            echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  $RD/rustup-init" | sha256sum -c - > /dev/null 2>&1 || return 1
+            chmod 700 "$RD/rustup-init"
+            rm -rf /opt/rustup
+            mkdir -p /opt/rustup && ln -s /opt/rustup "$MNT/home/.rustup" || return 1
+            HOME="$MNT/home" timeout 180 "$RD/rustup-init" -y -q --no-modify-path --profile minimal --default-toolchain stable -c clippy -c rustfmt || return 1
+            rm -f "$RD/rustup-init"
+          }
+          install_packages() {
+            echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian $(. /etc/os-release; echo "$VERSION_CODENAME") main" > "$RD/apt.list"
+            printf 'Dir::Etc::main "/dev/null";\nDir::Etc::parts "/dev/null";\nDir::Etc::sourcelist "%s";\nDir::Etc::sourceparts "/dev/null";\nAcquire::Retries "2";\n' "$RD/apt.list" > "$RD/apt.conf"
+            export APT_CONFIG="$RD/apt.conf" DEBIAN_FRONTEND=noninteractive
+            timeout 60 apt-get update && timeout 180 apt-get install -y --no-install-recommends clang cmake p7zip-full rsync shellcheck sqlite3 wget zstd
+          }
+          install_rust > $RD/r.log 2>&1 &
+          rust=$!
+          install_packages > $RD/p.log 2>&1 &
+          packages=$!
+          wait $rust; echo "M rust=$? $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{print b-a}')s"; wait $packages; echo "M packages=$? $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{print b-a}')s"; tail -3 $RD/*.log
+          export HOME=$MNT/home PATH=$MNT/home/.cargo/bin:$PATH; cd $MNT; cargo --version; cargo clippy --version; cargo fmt --version; rustup show active-toolchain
+          for t in clang cmake 7z rsync shellcheck sqlite3 wget zstd; do command -v $t || echo "MISSING $t"; done
+          du -sh /opt/rustup $MNT/home; df -h / 
+          mkdir pin; cd pin; printf '[toolchain]\nchannel = "1.95.0"\ncomponents = ["clippy","rustfmt","rust-src"]\n' > rust-toolchain.toml; time (rustup show active-toolchain || rustup toolchain install); rustc --version; df -h /
