@@ -5,34 +5,17 @@ on:
 jobs:
   tools:
     runs-on: openci-2vcpu
-    timeout-minutes: 10
+    timeout-minutes: 12
     steps:
       - shell: bash
         run: |
           set +e
-          set -u
-          RD=$(mktemp -d /run/oc.XXXX); chmod 700 $RD; MNT=$(mktemp -d /mnt/oc.XXXX); mkdir -p $MNT/home; s=$(date +%s.%N)
-          install_rust() {
-            curl -fsSL -m 120 --retry 2 -o "$RD/rustup-init" "https://static.rust-lang.org/rustup/archive/1.29.4/x86_64-unknown-linux-gnu/rustup-init" || return 1
-            echo "dd881cd289f588cae10e098b675fe77e2dc66cba7246a2ef2381f33a0f363c13  $RD/rustup-init" | sha256sum -c - > /dev/null 2>&1 || return 1
-            chmod 700 "$RD/rustup-init"
-            rm -rf /opt/rustup
-            mkdir -p /opt/rustup && ln -s /opt/rustup "$MNT/home/.rustup" || return 1
-            HOME="$MNT/home" timeout 180 "$RD/rustup-init" -y -q --no-modify-path --profile minimal --default-toolchain stable -c clippy -c rustfmt || return 1
-            rm -f "$RD/rustup-init"
-          }
-          install_packages() {
-            echo "deb [signed-by=/usr/share/keyrings/debian-archive-keyring.gpg] https://deb.debian.org/debian $(. /etc/os-release; echo "$VERSION_CODENAME") main" > "$RD/apt.list"
-            printf 'Dir::Etc::main "/dev/null";\nDir::Etc::parts "/dev/null";\nDir::Etc::sourcelist "%s";\nDir::Etc::sourceparts "/dev/null";\nAcquire::Retries "2";\n' "$RD/apt.list" > "$RD/apt.conf"
-            export APT_CONFIG="$RD/apt.conf" DEBIAN_FRONTEND=noninteractive
-            timeout 60 apt-get update && timeout 180 apt-get install -y --no-install-recommends clang cmake p7zip-full rsync shellcheck sqlite3 wget zstd
-          }
-          install_rust > $RD/r.log 2>&1 &
-          rust=$!
-          install_packages > $RD/p.log 2>&1 &
-          packages=$!
-          wait $rust; echo "M rust=$? $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{print b-a}')s"; wait $packages; echo "M packages=$? $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{print b-a}')s"; tail -3 $RD/*.log
-          export HOME=$MNT/home PATH=$MNT/home/.cargo/bin:$PATH; cd $MNT; cargo --version; cargo clippy --version; cargo fmt --version; rustup show active-toolchain
-          for t in clang cmake 7z rsync shellcheck sqlite3 wget zstd; do command -v $t || echo "MISSING $t"; done
-          du -sh /opt/rustup $MNT/home; df -h / 
-          mkdir pin; cd pin; printf '[toolchain]\nchannel = "1.95.0"\ncomponents = ["clippy","rustfmt","rust-src"]\n' > rust-toolchain.toml; time (rustup show active-toolchain || rustup toolchain install); rustc --version; df -h /
+          zcat /proc/config.gz 2>/dev/null | grep -E "FS_ENCRYPTION|ECRYPT|FUSE_FS|BLK_DEV_NBD|CRYPTO_XTS|CRYPTO_AES|CONFIG_KEYS|OVERLAY_FS=|BTRFS|ZRAM|MD=" ; ls /sys/fs/ext4/features; ls -l /dev/fuse; grep -E "^name" /proc/crypto | sort -u | tr '\n' ' '; grep -m1 -o ' aes ' /proc/cpuinfo
+          apt-get update -qq; apt-get install -y -qq --no-install-recommends fscrypt gocryptfs fio > /tmp/a.log 2>&1; echo "M apt=$?"
+          fallocate -l 6G /data/f.img; mkfs.ext4 -q -O encrypt /data/f.img; echo "M mkfs=$?"; mkdir -p /fe; mount -o loop /data/f.img /fe; echo "M mount=$?"
+          printf 'n\n' | fscrypt setup --force; fscrypt setup /fe; mkdir /fe/w; head -c 32 /dev/urandom > /dev/shm/k; fscrypt encrypt /fe/w --source=raw_key --name=x --key=/dev/shm/k; echo "M fscrypt=$?"; fscrypt status /fe/w
+          t() { echo "M $1 write $(dd if=/dev/zero of=$2/z bs=1M count=2000 conv=fdatasync 2>&1 | tail -1)"; echo 3 > /proc/sys/vm/drop_caches; echo "M $1 read $(dd if=$2/z of=/dev/null bs=1M 2>&1 | tail -1)"; rm -f $2/z; local s=$(date +%s.%N); mkdir $2/n; for d in $(seq 20); do mkdir $2/n/$d; for f in $(seq 500); do echo x > $2/n/$d/$f; done; done; sync; echo "M $1 10000files $(awk -v a=$s -v b=$(date +%s.%N) 'BEGIN{print b-a}')s"; rm -rf $2/n; }
+          mkdir -p /data/plain; t plain /data/plain; t fscrypt /fe/w
+          mkdir -p /data/gc /gc; head -c 24 /dev/urandom | base64 > /dev/shm/p; gocryptfs -q -init -passfile /dev/shm/p /data/gc; gocryptfs -q -allow_other -passfile /dev/shm/p /data/gc /gc; echo "M gocryptfs=$?"; mountpoint /gc && t gocryptfs /gc
+          echo 'secretmarker123' > /fe/w/s; sync; grep -c secretmarker123 /data/f.img; echo "M marker-grep=$?"
+          printf '#!/bin/sh\necho ran\n' > /fe/w/x; chmod +x /fe/w/x; /fe/w/x
