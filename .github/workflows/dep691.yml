@@ -1,0 +1,9 @@
+name: deploy 691 check
+on: { push: { branches: [check/dep691] } }
+jobs:
+  check:
+    runs-on: openci-2vcpu
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - run: nproc && free -g && df -h . && for u in https://example.com https://registry.npmjs.org/ https://www.wikipedia.org/; do curl -sS -o /dev/null -w "%{http_code} $u\n" -m 15 "$u"; done
