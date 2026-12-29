@@ -1,0 +1,71 @@
+name: diag mhc
+'on':
+  push:
+    branches:
+    - check/diag1229
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '10'
+  RUST_BACKTRACE: '1'
+  MHC_RELEASE_PUBKEY_FILE: crates/maho-cli/tests/fixtures/release-test-key/test.pub
+  MHC_RELEASE_CHANNEL: candidate
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  PROTOC_VERSION: '29.3'
+  AST_GREP_VERSION: 0.45.0
+  SENPI_PIN: f01af134919f0bbf24b2887000e2142dfd290567
+jobs:
+  test:
+    runs-on: openci-4vcpu
+    timeout-minutes: 45
+    if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - 3
+    steps:
+    - name: 'diagnosis only: keep the log outside this machine'
+      env:
+        U: ${{ secrets.DIAG_PUT_URL }}
+      run: "\nsudo tee /usr/local/bin/logged > /dev/null <<'E'\n#!/bin/bash\necho \"=== step $(date -u +%T)\" >> /tmp/diag-step.log\nbash --noprofile --norc -eo pipefail \"$1\" 2>&1 | tee -a /tmp/diag-step.log\nexit ${PIPESTATUS[0]}\nE\nsudo chmod +x /usr/local/bin/logged; touch /tmp/diag-step.log\ncat > /tmp/diag.sh <<'E'\nnproc; free -m; df -h /; swapon --show; cat /proc/sys/vm/overcommit_memory\nE\nbash /tmp/diag.sh > /tmp/diag-head.txt 2>&1\ncat > /tmp/diag-loop.sh <<'E'\nwhile :; do\n  echo \"$(date -u +%T) load=$(cut -d' ' -f1-3 /proc/loadavg) $(free -m | awk '/Mem/{print \"used=\"$3\" avail=\"$7}/Swap/{print \"swap=\"$3}' | tr '\\n' ' ') psi=$(awk '/full/{print $2}' /proc/pressure/memory 2>/dev/null) disk=$(df -m --output=avail / | tail -1 | tr -d ' ') top=$(ps -eo rss,comm --sort=-rss | sed -n 2,5p | awk '{printf \"%s:%dM \",$2,$1/1024}')\" >> /tmp/diag-mem.log\n  { cat /tmp/diag-head.txt; tail -n 600 /tmp/diag-mem.log; echo ==LOG; tail -c 400000 /tmp/diag-step.log; } > /tmp/diag-all.txt\n  curl -s -m 8 -o /dev/null -X PUT --data-binary @/tmp/diag-all.txt \"$U\"\n  sleep 4\ndone\nE\nRUNNER_TRACKING_ID= nohup setsid bash /tmp/diag-loop.sh > /dev/null 2>&1 &\n"
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: ./.github/actions/setup
+      with:
+        cache-key: test
+        save-cache: ${{ matrix.shard == 6 }}
+    - name: install bubblewrap (bash sandbox tests)
+      run: sudo apt-get update && sudo apt-get install -y bubblewrap
+    - name: allow unprivileged user namespaces for bwrap
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    - name: bwrap smoke
+      run: bwrap --ro-bind / / true
+    - name: install cargo-nextest
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-nextest
+    - name: select crates
+      run: echo "CRATES=$(python3 scripts/ci-shard.py 6 ${{ matrix.shard }})" >> "$GITHUB_ENV"
+    - name: build tests (shard ${{ matrix.shard }}/6)
+      run: 'cargo nextest run --locked --no-run $CRATES
+
+        cargo build --locked -p maho-senpi-desktop-engine
+
+        '
+      shell: /usr/local/bin/logged {0}
+    - name: run tests (shard ${{ matrix.shard }}/6)
+      timeout-minutes: 20
+      env:
+        MHC_REQUIRE_SANDBOX_TEST: '1'
+      run: cargo nextest run --locked --no-fail-fast $CRATES
+      shell: /usr/local/bin/logged {0}
+    - name: disk usage
+      if: always()
+      run: df -h / && du -sh target 2>/dev/null || true
