@@ -1,8 +1,8 @@
-name: diag mhc
+name: diag mhc swap
 'on':
   push:
     branches:
-    - check/diag1229
+    - check/diag1229-swap
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -29,6 +29,18 @@ jobs:
         shard:
         - 3
     steps:
+    - name: 'diagnosis only: 8 GB of swap on the job disk'
+      run: 'set -x
+
+        findmnt -no SOURCE,FSTYPE,OPTIONS -T "$RUNNER_TEMP"; D=$(docker info --format ''{{.DockerRootDir}}''); echo "docker root $D"
+
+        F=$RUNNER_TEMP/swapfile
+
+        sudo fallocate -l 8G "$F" && sudo chmod 600 "$F" && sudo mkswap "$F" && sudo swapon "$F" && swapon --show || { sudo rm -f "$F"; echo "SWAP 실패"; exit 1; }
+
+        free -m; cat /proc/sys/vm/swappiness
+
+        '
     - name: 'diagnosis only: keep the log outside this machine'
       env:
         U: ${{ secrets.DIAG_PUT_URL }}
