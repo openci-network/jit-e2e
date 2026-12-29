@@ -1,0 +1,31 @@
+name: live 685
+on: { push: { branches: [check/live685-2] } }
+permissions: { contents: read }
+jobs:
+  plain:
+    runs-on: openci-2vcpu
+    timeout-minutes: 10
+    services: { redis: { image: "redis:7-alpine", ports: ["6379:6379"] } }
+    steps:
+      - uses: actions/checkout@v5
+      - uses: actions/setup-node@v5
+        with: { node-version: 22 }
+      - run: |
+          . /etc/os-release; echo "OS $PRETTY_NAME"; echo "PWD $PWD"; findmnt -no SOURCE,FSTYPE,SIZE,AVAIL -T "$PWD"; findmnt -no FSTYPE -T "$RUNNER_TEMP"; id -un; nproc; free -m | sed -n 2p; node -v
+          for t in rustup cargo node npm go python3 clang cmake zstd rsync wget git-lfs docker java psql google-chrome yq; do command -v $t > /dev/null || echo "MISSING $t"; done
+          redis-cli -h 127.0.0.1 ping; docker build -q - <<< 'FROM alpine
+          RUN echo built' && echo BUILD_OK
+      - uses: docker://alpine:3
+        with: { args: "ls -la /github/workspace" }
+  boxed:
+    runs-on: openci-2vcpu
+    container: node:22-slim
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v5
+      - run: node -v; pwd; df -h . | tail -1; echo CONTAINER_JOB_OK
+  fill:
+    runs-on: openci-2vcpu
+    timeout-minutes: 10
+    steps:
+      - run: df -h . && dd if=/dev/zero of=fill bs=1M
