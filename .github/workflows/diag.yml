@@ -1,8 +1,8 @@
-name: diag mhc swap
+name: diag mhc swap github
 'on':
   push:
     branches:
-    - check/diag1229-swap
+    - check/diag1229-gh
 concurrency:
   group: ci-${{ github.ref }}
   cancel-in-progress: true
@@ -20,7 +20,7 @@ env:
   SENPI_PIN: f01af134919f0bbf24b2887000e2142dfd290567
 jobs:
   test:
-    runs-on: openci-4vcpu
+    runs-on: ubuntu-latest
     timeout-minutes: 45
     if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
     strategy:
@@ -29,22 +29,8 @@ jobs:
         shard:
         - 3
     steps:
-    - name: 'diagnosis only: 4 GB of swap on the job disk'
-      run: 'set -x
-
-        findmnt -no SOURCE,FSTYPE,OPTIONS -T "$RUNNER_TEMP"; D=$(docker info --format ''{{.DockerRootDir}}''); echo "docker root $D"
-
-        F=$RUNNER_TEMP/swapfile
-
-        sudo fallocate -l 4G "$F" && sudo chmod 600 "$F" && sudo mkswap "$F" && sudo swapon "$F" && swapon --show || { sudo rm -f "$F"; echo "SWAP 실패"; exit 1; }
-
-        free -m; cat /proc/sys/vm/swappiness
-
-        '
     - name: 'diagnosis only: keep the log outside this machine'
-      env:
-        U: ${{ secrets.DIAG_PUT_URL }}
-      run: "\nsudo tee /usr/local/bin/logged > /dev/null <<'E'\n#!/bin/bash\necho \"=== step $(date -u +%T)\" >> /tmp/diag-step.log\nbash --noprofile --norc -eo pipefail \"$1\" 2>&1 | tee -a /tmp/diag-step.log\nexit ${PIPESTATUS[0]}\nE\nsudo chmod +x /usr/local/bin/logged; touch /tmp/diag-step.log\ncat > /tmp/diag.sh <<'E'\nnproc; free -m; df -h /; swapon --show; cat /proc/sys/vm/overcommit_memory\nE\nbash /tmp/diag.sh > /tmp/diag-head.txt 2>&1\ncat > /tmp/diag-loop.sh <<'E'\nwhile :; do\n  echo \"$(date -u +%T) load=$(cut -d' ' -f1-3 /proc/loadavg) $(free -m | awk '/Mem/{print \"used=\"$3\" avail=\"$7}/Swap/{print \"swap=\"$3}' | tr '\\n' ' ') psi=$(awk '/full/{print $2}' /proc/pressure/memory 2>/dev/null) disk=$(df -m --output=avail / | tail -1 | tr -d ' ') top=$(ps -eo rss,comm --sort=-rss | sed -n 2,5p | awk '{printf \"%s:%dM \",$2,$1/1024}')\" >> /tmp/diag-mem.log\n  { cat /tmp/diag-head.txt; tail -n 600 /tmp/diag-mem.log; echo ==LOG; tail -c 400000 /tmp/diag-step.log; } > /tmp/diag-all.txt\n  curl -s -m 8 -o /dev/null -X PUT --data-binary @/tmp/diag-all.txt \"$U\"\n  sleep 4\ndone\nE\nRUNNER_TRACKING_ID= nohup setsid bash /tmp/diag-loop.sh > /dev/null 2>&1 &\n"
+      run: "\nsudo tee /usr/local/bin/logged > /dev/null <<'E'\n#!/bin/bash\necho \"=== step $(date -u +%T)\" >> /tmp/diag-step.log\nbash --noprofile --norc -eo pipefail \"$1\" 2>&1 | tee -a /tmp/diag-step.log\nexit ${PIPESTATUS[0]}\nE\nsudo chmod +x /usr/local/bin/logged; touch /tmp/diag-step.log\ncat > /tmp/diag.sh <<'E'\nnproc; free -m; df -h /; swapon --show; cat /proc/sys/vm/overcommit_memory\nE\nbash /tmp/diag.sh > /tmp/diag-head.txt 2>&1\ncat > /tmp/diag-loop.sh <<'E'\nwhile :; do\n  echo \"$(date -u +%T) load=$(cut -d' ' -f1-3 /proc/loadavg) $(free -m | awk '/Mem/{print \"used=\"$3\" avail=\"$7}/Swap/{print \"swap=\"$3}' | tr '\\n' ' ') psi=$(awk '/full/{print $2}' /proc/pressure/memory 2>/dev/null) disk=$(df -m --output=avail / | tail -1 | tr -d ' ') top=$(ps -eo rss,comm --sort=-rss | sed -n 2,5p | awk '{printf \"%s:%dM \",$2,$1/1024}')\" >> /tmp/diag-mem.log\n  { cat /tmp/diag-head.txt; tail -n 600 /tmp/diag-mem.log; echo ==LOG; tail -c 400000 /tmp/diag-step.log; } > /tmp/diag-all.txt\n  :\n  sleep 4\ndone\nE\nRUNNER_TRACKING_ID= nohup setsid bash /tmp/diag-loop.sh > /dev/null 2>&1 &\n"
     - uses: actions/checkout@v7
       with:
         repository: jc01rho-dev/mhc
@@ -81,3 +67,6 @@ jobs:
     - name: disk usage
       if: always()
       run: df -h / && du -sh target 2>/dev/null || true
+    - name: peak use
+      if: always()
+      run: awk '{for(i=1;i<=NF;i++){if($i~/^used=/){u=substr($i,6)+0;if(u>m)m=u} if($i~/^swap=/){s=substr($i,6)+0;if(s>w)w=s} if($i~/^disk=/){k=substr($i,6)+0;if(!f)f=k;if(!l||k<l)l=k}}}END{print "PEAK mem_used_mb=" m " swap_mb=" w " disk_grew_mb=" f-l}' /tmp/diag-mem.log; free -m; df -h /; sudo du -sh "$GITHUB_WORKSPACE" target src-tauri/target ~/.cargo ~/.rustup 2>/dev/null || true
