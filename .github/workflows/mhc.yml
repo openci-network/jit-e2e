@@ -1,0 +1,222 @@
+name: retest mhc
+'on':
+  push:
+    branches:
+    - check/past685
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+env:
+  CARGO_TERM_COLOR: always
+  CARGO_INCREMENTAL: '0'
+  CARGO_NET_RETRY: '10'
+  RUST_BACKTRACE: '1'
+  MHC_RELEASE_PUBKEY_FILE: crates/maho-cli/tests/fixtures/release-test-key/test.pub
+  MHC_RELEASE_CHANNEL: candidate
+  CARGO_PROFILE_DEV_DEBUG: line-tables-only
+  CARGO_PROFILE_TEST_DEBUG: line-tables-only
+  PROTOC_VERSION: '29.3'
+  AST_GREP_VERSION: 0.45.0
+  SENPI_PIN: f01af134919f0bbf24b2887000e2142dfd290567
+jobs:
+  clippy:
+    runs-on: openci-4vcpu
+    timeout-minutes: 90
+    permissions:
+      contents: read
+      actions: write
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: ./.github/actions/setup
+      with:
+        cache-key: clippy
+        need-senpi: 'false'
+        need-search-tools: 'false'
+    - name: cargo fmt
+      run: cargo fmt --all --check
+    - name: cargo clippy
+      run: cargo clippy --workspace --all-targets --locked --keep-going -- -D warnings
+    - name: disk usage
+      if: always()
+      run: df -h / && du -sh target 2>/dev/null || true
+    - name: cancel the rest of the run
+      if: failure() && github.ref != 'refs/heads/main'
+      env:
+        GH_TOKEN: ${{ github.token }}
+      run: gh run cancel "$GITHUB_RUN_ID" -R "$GITHUB_REPOSITORY" || echo "::warning::could not cancel the run"
+  build:
+    runs-on: openci-4vcpu
+    timeout-minutes: 90
+    if: ${{ !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: ./.github/actions/setup
+      with:
+        cache-key: build
+        need-senpi: 'false'
+        need-search-tools: 'false'
+    - name: build mhc binary
+      run: cargo build -p maho-cli --locked
+    - name: disk usage
+      if: always()
+      run: df -h / && du -sh target 2>/dev/null || true
+  mit-profile:
+    runs-on: openci-4vcpu
+    timeout-minutes: 90
+    if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    env:
+      CARGO_DENY_VERSION: 0.20.2
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: ./.github/actions/setup
+      with:
+        cache-key: mit-profile
+    - name: check-mit-profile self-test
+      run: python3 scripts/check-mit-profile.py --self-test
+    - name: no crates/omo package or SUL license in the MIT dependency graph
+      run: python3 scripts/check-mit-profile.py
+    - name: install cargo-deny
+      run: 'curl -sSL "https://github.com/EmbarkStudios/cargo-deny/releases/download/${CARGO_DENY_VERSION}/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl.tar.gz" | tar xz -C "$RUNNER_TEMP"
+
+        echo "$RUNNER_TEMP/cargo-deny-${CARGO_DENY_VERSION}-x86_64-unknown-linux-musl" >> "$GITHUB_PATH"
+
+        '
+    - name: cargo deny licenses (MIT profile, LicenseRef-SUL-1.0 forbidden)
+      run: 'cargo deny --manifest-path crates/maho-cli/Cargo.toml --no-default-features --config deny-mit.toml check licenses
+
+        cargo deny --manifest-path crates/desktop/senpi-desktop-engine/Cargo.toml --config deny-mit.toml check licenses
+
+        '
+    - name: cargo clippy (MIT profile)
+      run: cargo clippy -p maho-cli --no-default-features --lib --bins --locked -- -D warnings
+    - name: build MIT-profile binaries
+      run: cargo build -p maho-cli --no-default-features --bins --locked && cargo build -p maho-senpi-desktop-engine --locked
+    - name: smoke (chat + builtin tools, omo entries unavailable)
+      run: python3 scripts/mit-profile-smoke.py target/debug/mhc
+    - name: install cargo-nextest
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-nextest
+    - name: maho-cli tests (MIT profile)
+      timeout-minutes: 40
+      run: python3 scripts/annotate-nextest.py maho-cli-mit-tests -- cargo nextest run --locked --no-fail-fast -p maho-cli --no-default-features
+    - name: disk usage
+      if: always()
+      run: df -h / && du -sh target 2>/dev/null || true
+  deny:
+    runs-on: openci-4vcpu
+    timeout-minutes: 20
+    if: ${{ !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: EmbarkStudios/cargo-deny-action@v2
+      with:
+        command: check
+  repo-checks:
+    runs-on: openci-4vcpu
+    timeout-minutes: 20
+    if: ${{ github.event_name != 'merge_group' && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: oven-sh/setup-bun@v2
+    - name: license audit
+      run: bun tools/license-audit.mjs
+    - name: package-native self-test (incl. the --mit staging)
+      if: ${{ !cancelled() }}
+      run: bun tools/package-native.mjs --self-test
+    - name: sync-upstream conflict handling
+      if: ${{ !cancelled() }}
+      run: bash scripts/sync-upstream.test.sh
+  test:
+    runs-on: openci-4vcpu
+    timeout-minutes: 45
+    if: ${{ github.event_name != 'merge_group' && !github.event.pull_request.draft && !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    strategy:
+      fail-fast: false
+      matrix:
+        shard:
+        - 1
+        - 2
+        - 3
+        - 4
+        - 5
+        - 6
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: ./.github/actions/setup
+      with:
+        cache-key: test
+        save-cache: ${{ matrix.shard == 6 }}
+    - name: install bubblewrap (bash sandbox tests)
+      run: sudo apt-get update && sudo apt-get install -y bubblewrap
+    - name: allow unprivileged user namespaces for bwrap
+      run: sudo sysctl -w kernel.apparmor_restrict_unprivileged_userns=0
+    - name: bwrap smoke
+      run: bwrap --ro-bind / / true
+    - name: install cargo-nextest
+      uses: taiki-e/install-action@v2
+      with:
+        tool: cargo-nextest
+    - name: select crates
+      run: echo "CRATES=$(python3 scripts/ci-shard.py 6 ${{ matrix.shard }})" >> "$GITHUB_ENV"
+    - name: build tests (shard ${{ matrix.shard }}/6)
+      run: 'cargo nextest run --locked --no-run $CRATES
+
+        cargo build --locked -p maho-senpi-desktop-engine
+
+        '
+    - name: run tests (shard ${{ matrix.shard }}/6)
+      timeout-minutes: 20
+      env:
+        MHC_REQUIRE_SANDBOX_TEST: '1'
+      run: cargo nextest run --locked --no-fail-fast $CRATES
+    - name: disk usage
+      if: always()
+      run: df -h / && du -sh target 2>/dev/null || true
+  tests:
+    name: ${{ (github.event.pull_request.draft || startsWith(github.ref, 'refs/heads/verify/quick/')) && 'tests-not-run' || 'tests' }}
+    needs: test
+    if: always()
+    runs-on: openci-4vcpu
+    timeout-minutes: 5
+    steps:
+    - name: every test shard passed (or this run has none)
+      env:
+        RESULT: ${{ needs.test.result }}
+      run: 'echo "test: $RESULT"
+
+        [[ $RESULT == success || $RESULT == skipped ]]
+
+        '
+  pins:
+    runs-on: openci-4vcpu
+    timeout-minutes: 10
+    if: ${{ !startsWith(github.ref, 'refs/heads/verify/quick/') }}
+    steps:
+    - uses: actions/checkout@v7
+      with:
+        repository: jc01rho-dev/mhc
+        ref: 3ee3c91ca3f4ae30e254371193da88a8ad2aa047
+    - uses: oven-sh/setup-bun@v2
+    - name: clone senpi
+      run: git clone --filter=blob:none https://github.com/code-yeongyu/senpi.git /tmp/senpi
+    - name: check pins
+      run: bun tools/check-pins.mjs --ancestry /tmp/senpi
