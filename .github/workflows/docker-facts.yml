@@ -1,0 +1,28 @@
+name: docker facts
+on: { push: { branches: [check/docker-facts] } }
+jobs:
+  check:
+    runs-on: openci-2vcpu
+    timeout-minutes: 10
+    steps:
+      - name: facts
+        run: |
+          set +e
+          p() { echo "FACT $*"; }
+          p "id: $(id)"
+          p "sudo: $(sudo -n id -un 2>&1 | head -1)"
+          p "sock: $(ls -la /var/run/docker.sock)"
+          p "dockerd: $(ps -eo user,args | grep '[d]ockerd' | head -1)"
+          p "docker: $(docker info --format '{{.ServerVersion}} security={{.SecurityOptions}} root={{.DockerRootDir}} driver={{.Driver}} cgroup={{.CgroupDriver}}/{{.CgroupVersion}}')"
+          p "userns-map: $(cat /proc/self/uid_map | tr -s ' ')"
+          docker pull -q alpine:3.20 >/dev/null
+          p "container-uid-map: $(docker run --rm alpine:3.20 cat /proc/self/uid_map | tr -s ' ')"
+          p "bind-root: $(docker run --rm -v /:/h alpine:3.20 sh -c 'cat /h/etc/hostname; ls /h | tr "\n" " "; touch /h/root/from-container && echo WROTE' 2>&1 | tr '\n' ' ')"
+          p "written-by: $(sudo stat -c '%U %n' /root/from-container 2>&1)"
+          p "sock-in-container: $(docker run --rm -v /var/run/docker.sock:/var/run/docker.sock alpine:3.20 ls -la /var/run/docker.sock 2>&1)"
+          p "privileged: $(docker run --rm --privileged alpine:3.20 sh -c 'mount -t tmpfs x /mnt && echo MOUNT_OK; grep CapEff /proc/self/status; ls /dev | grep -E "^(vd|sd|nvme|kvm|loop0)" | tr "\n" " "' 2>&1 | tr '\n' ' ')"
+          p "host-pid1: $(docker run --rm --privileged --pid=host alpine:3.20 sh -c 'tr "\0" " " < /proc/1/cmdline; ls /proc | grep -cE "^[0-9]+$"' 2>&1 | tr '\n' ' ')"
+          p "plain-container-mount: $(docker run --rm alpine:3.20 mount -t tmpfs x /mnt 2>&1)"
+          p "virt: $(systemd-detect-virt 2>&1) $(cat /sys/class/dmi/id/sys_vendor /sys/class/dmi/id/product_name 2>/dev/null | tr '\n' ' ') kernel=$(uname -r) kvm=$(ls /dev/kvm 2>&1)"
+          p "disks: $(lsblk -dno NAME,SIZE,TYPE 2>&1 | tr -s ' ' | tr '\n' ';')"
+          exit 0
