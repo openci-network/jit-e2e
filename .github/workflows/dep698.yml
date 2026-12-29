@@ -1,5 +1,5 @@
-name: deploy 691 check
-on: { push: { branches: [check/dep691] } }
+name: deploy 698 check
+on: { push: { branches: [check/dep698] } }
 jobs:
   check:
     runs-on: openci-2vcpu
