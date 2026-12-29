@@ -1,0 +1,12 @@
+name: b28 machine check
+on: { push: { branches: [check/b28] } }
+jobs:
+  check:
+    runs-on: [self-hosted, openci-check-b28]
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+      - run: id; nproc; free -m; df -hT . /tmp /; docker version --format '{{.Server.Version}}' || true
+      - run: for u in https://example.com https://registry.npmjs.org/ https://www.wikipedia.org/ https://static.crates.io/ https://ports.ubuntu.com/; do curl -sS -o /dev/null -w "%{http_code} $u\n" -m 15 "$u" || true; done
+      - name: how much fits in the workspace
+        run: for g in 1 2 3 4 5; do dd if=/dev/urandom of=fill$g bs=1M count=1024 status=none && echo "wrote ${g}G" || { echo "full at ${g}G"; break; }; done; free -m; rm -f fill*
