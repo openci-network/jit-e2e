@@ -82,6 +82,7 @@ jobs:
         with:
           path: oci-cache
           key: openci-e2e-${{ github.run_id }}
+          restore-keys: openci-e2e-
       - run: echo "cache-hit=${{ steps.cache.outputs.cache-hit }} docker=${{ steps.docker.outcome }}" | tee -a "$GITHUB_STEP_SUMMARY"; cat oci-cache/probe.txt || true
       - uses: actions/upload-artifact@v7
         with:
@@ -99,6 +100,9 @@ jobs:
           repository: openci-network/mhc-fork
           ref: main
       - run: '{ echo "label=openci-8vcpu"; nproc; free -m; df -h /; } | tee sysinfo.txt'
+      - name: install rustup (not on the OpenCI image)
+        run: |
+          if ! command -v rustup >/dev/null; then curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
       - uses: ./.github/actions/setup
         with:
           cache-key: openci-e2e-build
@@ -125,6 +129,9 @@ jobs:
           repository: openci-network/mhc-fork
           ref: main
       - run: '{ echo "label=openci-16vcpu"; nproc; free -m; df -h /; } | tee sysinfo.txt'
+      - name: install rustup (not on the OpenCI image)
+        run: |
+          if ! command -v rustup >/dev/null; then curl -sSf https://sh.rustup.rs | sh -s -- -y --profile minimal --default-toolchain none; echo "$HOME/.cargo/bin" >> "$GITHUB_PATH"; fi
       - uses: ./.github/actions/setup
         with:
           cache-key: openci-e2e-test
