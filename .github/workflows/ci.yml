@@ -1,20 +1,264 @@
-name: ci
+name: openpeach
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/qw-openpeach]
+
+permissions: { contents: read }
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  tier1-ubuntu:
+    name: Tier 1 — Ubuntu Unit, Integration, Pack & Static Build
+    runs-on: openci-4vcpu
+    permissions:
+      contents: read
+    env:
+      OPENPEACH_DISABLE_SYSTEM_FONTS: '1'
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with: { repository: Indosaram/openpeach, ref: bad778c02d76c744141e14dfbfa660390b47b98b }
+
+      - name: Setup Bun
+        uses: oven-sh/setup-bun@v2
+        with:
+          bun-version: latest
+
+      - name: Install dependencies (Bun only)
+        run: bun install --frozen-lockfile
+
+      - name: Typecheck workspace (tsc --noEmit)
+        run: bun x tsc --noEmit
+
+      - name: Install Linux Skia compositor system dependencies
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
+          sudo apt-get update -qq
+          sudo apt-get install -y -qq --no-install-recommends \
+            pkg-config unzip libfreetype6-dev libfontconfig1-dev \
+            libgl-dev libegl1-mesa-dev libvulkan-dev fonts-dejavu-core
+
+      - name: Cache prebuilt Skia archive
+        uses: actions/cache@v4
+        with:
+          path: .cache/skia
+          key: ${{ runner.os }}-skia-${{ hashFiles('native/compositor/skia-deps.json') }}
+
+      - name: Build native C++20 engine & Linux Skia compositor (libopenpeach_engine.so, libopenpeach_compositor.so)
+        run: |
+          bun run build:native
+          test -f native/engine/build/libopenpeach_engine.so
+          test -f native/compositor/build/libopenpeach_compositor.so
+          ctest --test-dir native/compositor/build --output-on-failure
+
+      - name: Run Tier 1 cross-platform unit & integration tests
+        run: |
+          bun test --timeout 30000 \
+            packages/core/test/core.test.ts \
+            packages/core/test/device-presets.test.ts \
+            packages/core/test/font-and-package-paths.test.ts \
+            packages/core/test/input-focus.test.ts \
+            packages/core/test/layout-incremental-cache.test.ts \
+            packages/core/test/navigation-overlays.test.ts \
+            packages/core/test/scene-vector-transform-grid.test.ts \
+            packages/core/test/scroll-virtualization.test.ts \
+            packages/core/test/skia-renderer.test.ts \
+            packages/core/test/swiftdata-macro-runtime.test.ts \
+            packages/core/test/swiftpm-external-resolver.test.ts \
+            packages/core/test/swiftui-project-scanner.test.ts \
+            packages/core/test/swiftwasm-cache.test.ts \
+            packages/core/test/swiftwasm-cache-lock.test.ts \
+            packages/core/test/theme-dynamic-type.test.ts \
+            packages/core/test/wasm.test.ts \
+            packages/streaming/test/streaming.test.ts \
+            packages/react-native/test/bridge-registry-precedence.test.ts \
+            packages/react-native/test/expo-bridges.test.ts \
+            packages/react-native/test/expo-extended-bridges.test.ts \
+            packages/react-native/test/expo-router.test.ts \
+            packages/react-native/test/mock-bus-storage-isolation.test.ts \
+            packages/react-native/test/project-resolver.test.ts \
+            packages/react-native/test/react-native-svg.test.ts \
+            packages/react-native/test/react-native.test.ts \
+            packages/react-native/test/reanimated-gesture-handler.test.ts \
+            packages/react-native/test/reconciler.test.ts \
+            packages/react-native/test/rn-reconciler-migration.test.ts \
+            packages/react-native/test/storage-bridges.test.ts \
+            packages/cli/test/cross-platform-portability.test.ts \
+            packages/cli/test/daemon-autostart.test.ts \
+            packages/cli/test/daemon.test.ts \
+            packages/cli/test/hmr-watcher.test.ts \
+            packages/cli/test/openpeach-share.test.ts \
+            packages/cli/test/static-bundle-split.test.ts \
+            packages/cli/test/worker-xenoci-backend.test.ts \
+            packages/qa/test/ci-workflow.test.ts \
+            packages/qa/test/manifest-v2-network-replay.test.ts \
+            packages/qa/test/pr-comment.test.ts \
+            packages/qa/test/qa.test.ts \
+            packages/web/test/mock-panel.test.ts \
+            packages/core/test/state-machines.prop.test.ts \
+            packages/cli/test/rebuild-scheduler.prop.test.ts \
+            packages/core/test/deferred-sdk-cycle-race.test.ts \
+            packages/core/test/map-tile-cache-race.test.ts \
+            packages/core/test/swiftdata-host-close-during-init.test.ts \
+            packages/core/test/swiftdata-host-flush.test.ts \
+            packages/streaming/test/playout-idle-seq-order.test.ts \
+            packages/react-native/test/animated-sequence-restart.test.ts \
+            packages/react-native/test/asyncstorage-serial-queue.test.ts \
+            packages/react-native/test/reanimated-worklet-lifecycle.test.ts \
+            packages/react-native/test/storage-hydration-race.test.ts \
+            packages/cli/test/daemon-autostart-reinstall.test.ts \
+            packages/cli/test/daemon-cancel-stream-race.test.ts \
+            packages/cli/test/daemon-remote-job-contract.test.ts \
+            packages/cli/test/hmr-watcher-stop-race.test.ts \
+            packages/cli/test/rebuild-scheduler-wedge.test.ts \
+            packages/cli/test/share-manifest-conflict-retry.test.ts \
+            packages/cli/test/worker-cancel-lifecycle.test.ts \
+            packages/qa/test/archive-pack-stale-size.test.ts \
+            packages/qa/test/archive-pack-symlink-swap.test.ts \
+            packages/qa/test/network-replay-global-fetch.test.ts \
+            packages/qa/test/xenoci-backend.test.ts \
+            packages/qa/test/xenoci-runner-pgkill.test.ts \
+            packages/qa/test/xenoci-timeout-budget.test.ts \
+            packages/web/test/c3-location-permission-race.test.ts \
+            packages/web/test/compositor-init-dispose-race.test.ts \
+            packages/web/test/daemon-client-build-race.test.ts \
+            packages/web/test/dashboard-ws-stale-socket.test.ts \
+            packages/web/test/direct-worker-redaction-race.test.ts \
+            packages/web/test/github-dispatch-panel-race.test.ts \
+            packages/web/test/photo-pick-stale-raster.test.ts \
+            packages/web/test/poll-run-abort-artifacts.test.ts \
+            packages/web/test/preview-hub-load-race.test.ts \
+            packages/web/test/studio-runs-stale-render.test.ts \
+            packages/tauri/test/rust-proxy-stop-race.test.ts \
+            packages/tauri/test/tauri-adapter-stop-race.test.ts \
+            packages/tauri/test/tauri-supervisor-stop-race.test.ts \
+            packages/android/test/adapter-restart-stop-race.test.ts \
+            packages/android/test/android-hmr-lifecycle.test.ts \
+            packages/android/test/jvm-worker-stop-race.test.ts \
+            packages/android/test/manifest-gradle-lifecycle.test.ts \
+            packages/capacitor/test/capacitor-adapter.test.ts \
+            packages/qa/src/__tests__/ipa-loader.test.ts
+
+      - name: Build CLI bundle & verify bun pm pack / bunx openpeach smoke test
+        run: |
+          bun run build:cli
+          bun test packages/cli/test/packaging-bunx-smoke.test.ts
+
+      - name: Verify Linux installer script (--check & --dry-run)
+        run: |
+          sh scripts/install.sh --check
+          sh scripts/install.sh --dry-run
+
+      - name: Smoke check openpeach build static export
+        run: |
+          SMOKE_APP="/tmp/openpeach-ci-static-app"
+          SMOKE_OUT="/tmp/openpeach-ci-static-out"
+          rm -rf "$SMOKE_APP" "$SMOKE_OUT"
+          mkdir -p "$SMOKE_APP"
+          cat > "$SMOKE_APP/package.json" <<'EOF'
+          {
+            "name": "ci-static-smoke",
+            "version": "1.0.0",
+            "main": "App.tsx",
+            "dependencies": {
+              "react": "^19.0.0",
+              "react-native": "^0.79.0"
+            }
+          }
           EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          cat > "$SMOKE_APP/App.tsx" <<'EOF'
+          import React from 'react';
+          import { View, Text } from 'react-native';
+          export default function App() {
+            return (
+              <View style={{ flex: 1, alignItems: 'center', justifyContent: 'center' }}>
+                <Text>OpenPeach CI Static Smoke</Text>
+              </View>
+            );
+          }
+          EOF
+          bun dist/cli.js build "$SMOKE_APP" --out "$SMOKE_OUT" --base-url /previews/ci-smoke/
+          test -f "$SMOKE_OUT/index.html"
+          test -f "$SMOKE_OUT/manifest.json"
+          SMOKE_SHARED_OUT="/tmp/openpeach-ci-static-shared-out"
+          SMOKE_SHARED_ASSETS="/tmp/openpeach-ci-shared-assets"
+          rm -rf "$SMOKE_SHARED_OUT" "$SMOKE_SHARED_ASSETS"
+          bun dist/cli.js build "$SMOKE_APP" --out "$SMOKE_SHARED_OUT" --base-url /previews/ci-smoke-shared/ --shared-assets-dir "$SMOKE_SHARED_ASSETS" --shared-assets-url /_openpeach_shared/
+          test -f "$SMOKE_SHARED_OUT/index.html"
+          test -f "$SMOKE_SHARED_OUT/manifest.json"
+          grep -q "/_openpeach_shared/assets/browser-runtime" "$SMOKE_SHARED_OUT/index.html"
+          test "$(find "$SMOKE_SHARED_ASSETS/assets" -maxdepth 1 -name 'browser-runtime.*.js' | wc -l)" -ge 1
+          test "$(find "$SMOKE_SHARED_OUT/assets" -maxdepth 1 -name 'browser-runtime.*.js' | wc -l)" -eq 0
+          cat > /tmp/openpeach-tier1-report.json <<'EOF'
+          {
+            "threshold": 1.0,
+            "simulator": "ubuntu-latest (Tier 1 Smoke)",
+            "entries": [
+              {
+                "id": "ci-static-smoke",
+                "name": "CI Static Export Smoke",
+                "platform": "rn",
+                "tier": "core",
+                "diffPercent": 0.0,
+                "threshold": 1.0,
+                "passed": true
+              }
+            ]
+          }
+          EOF
+
+  build-and-test:
+    name: Rust Crates (${{ matrix.os }})
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [openci-4vcpu]
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v4
+        with: { repository: Indosaram/openpeach, ref: bad778c02d76c744141e14dfbfa660390b47b98b }
+
+      - name: Setup Rust stable toolchain
+        uses: dtolnay/rust-toolchain@stable
+
+      - name: Cache Cargo targets
+        uses: actions/cache@v4
+        with:
+          path: |
+            ~/.cargo/registry
+            ~/.cargo/git
+            native/shader-compiler/target
+            native/arm64-wasm/target
+          key: ${{ runner.os }}-native-rust-${{ hashFiles('native/shader-compiler/Cargo.toml', 'native/arm64-wasm/Cargo.toml') }}
+          restore-keys: |
+            ${{ runner.os }}-native-rust-
+
+      - name: Test native/shader-compiler
+        working-directory: native/shader-compiler
+        run: cargo test --verbose
+
+      - name: Test native/arm64-wasm
+        working-directory: native/arm64-wasm
+        run: cargo test --verbose
+
+      - name: Build release native/shader-compiler
+        working-directory: native/shader-compiler
+        run: cargo build --release --verbose
+
+      - name: Build release native/arm64-wasm
+        working-directory: native/arm64-wasm
+        run: cargo build --release --verbose
+
+      - name: Stage release artifacts
+        shell: bash
+        run: |
+          mkdir -p dist-rust-crates
+          cp native/shader-compiler/target/release/libopenpeach_shader_compiler.* dist-rust-crates/
+          cp native/arm64-wasm/target/release/libopenpeach_arm64_wasm.* dist-rust-crates/
+          ls -la dist-rust-crates
+
+      - name: Upload release artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: openpeach-native-rust-${{ matrix.os }}
+          path: dist-rust-crates/*
+          if-no-files-found: error
