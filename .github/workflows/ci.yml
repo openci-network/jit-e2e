@@ -1,20 +1,12 @@
-name: ci
+name: check-739
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/dep739]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: openci-2vcpu
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: unit test
-        run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+      - run: python3 -c "assert 1 + 2 == 3; print('1 test passed')"
+      - run: echo "runner=$RUNNER_NAME"
