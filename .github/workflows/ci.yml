@@ -1,20 +1,140 @@
-name: ci
-on:
-  pull_request:
-  push:
-    branches: [main]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: unit test
-        run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+{
+ "name": "sysbox rpg",
+ "on": {
+  "push": {
+   "branches": [
+    "check/sbx-rpg"
+   ]
+  }
+ },
+ "permissions": {
+  "contents": "read"
+ },
+ "jobs": {
+  "fast-parity": {
+   "name": "fast-parity (${{ matrix.shard }}/2)",
+   "runs-on": "sysbox-test",
+   "timeout-minutes": 45,
+   "strategy": {
+    "fail-fast": false,
+    "matrix": {
+     "shard": [
+      1,
+      2
+     ]
+    }
+   },
+   "steps": [
+    {
+     "name": "mdc2 작업 폴더 비우기",
+     "if": "runner.environment == 'self-hosted'",
+     "run": "set -euo pipefail\nfind \"$GITHUB_WORKSPACE\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +\n"
+    },
+    {
+     "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "with": {
+      "persist-credentials": false,
+      "filter": "blob:none",
+      "sparse-checkout-cone-mode": false,
+      "sparse-checkout": "/*\n!tiledata/**\n!harness-data/**\n!public/**\n!assets/**\n!report-assets/**\n!verify-shots/**\n!examples/**\n!showcase/**\n!openwiki/**\n!docs/**\n!scripts/content/**\n!scripts/qa/**\n!scripts/asset-gen/**\n!scripts/css-winners/**\n!scripts/experiments/**\n!*.png\n!*.gif\n!*.mp3\n!*.ogg\n!*.wav\n!*.webp\n!*.jpg\n!*.jpeg\nharness-data/game-concepts/seed.json\nassets/bgm-release-v1.json\npublic/**/*.json\n!public/assets/region-references/**\n",
+      "repository": "MovieHolic-Plex/OpenRPGMaker",
+      "ref": "4937056dd0f9322a1c456b974eac349a49400b04"
+     }
+    },
+    {
+     "uses": "./.github/actions/linux-ci"
+    },
+    {
+     "name": "parity 스위트 (샤드 ${{ matrix.shard }}/2)",
+     "run": "npm run test:parity -- --shard=${{ matrix.shard }}/2 --testTimeout=60000"
+    }
+   ]
+  },
+  "fast-static": {
+   "runs-on": "sysbox-test",
+   "timeout-minutes": 45,
+   "steps": [
+    {
+     "name": "mdc2 작업 폴더 비우기",
+     "if": "runner.environment == 'self-hosted'",
+     "run": "set -euo pipefail\nfind \"$GITHUB_WORKSPACE\" -mindepth 1 -maxdepth 1 -exec rm -rf -- {} +\n"
+    },
+    {
+     "uses": "actions/checkout@11d5960a326750d5838078e36cf38b85af677262",
+     "with": {
+      "fetch-depth": 2,
+      "persist-credentials": false,
+      "filter": "blob:none",
+      "sparse-checkout-cone-mode": false,
+      "sparse-checkout": "/*\n!tiledata/**\n!harness-data/**\n!public/**\n!assets/**\n!report-assets/**\n!verify-shots/**\n!examples/**\n!showcase/**\n!*.png\n!*.gif\n!*.mp3\n!*.ogg\n!*.wav\n!*.webp\n!*.jpg\n!*.jpeg\ntiledata/jp-city/pins.json\nharness-data/game-concepts/seed.json\nassets/bgm-release-v1.json\npublic/**/*.json\n!public/assets/region-references/**\n",
+      "repository": "MovieHolic-Plex/OpenRPGMaker",
+      "ref": "4937056dd0f9322a1c456b974eac349a49400b04"
+     }
+    },
+    {
+     "uses": "./.github/actions/linux-ci"
+    },
+    {
+     "name": "jp_city 핀 불변",
+     "run": "node scripts/content/jp-city/check-pins.mjs --base HEAD~1"
+    },
+    {
+     "name": "타입체크 기록 복원",
+     "if": "runner.environment != 'self-hosted'",
+     "uses": "actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830",
+     "with": {
+      "path": ".cache/electron-store.tsbuildinfo",
+      "key": "tsc-es-${{ hashFiles('package-lock.json', 'tsconfig*.json') }}-${{ github.sha }}",
+      "restore-keys": "tsc-es-${{ hashFiles('package-lock.json', 'tsconfig*.json') }}-"
+     }
+    },
+    {
+     "name": "배럴 수출 계약",
+     "run": "npm run gates:barrel"
+    },
+    {
+     "name": "작은 일 코어·유닛 계층",
+     "run": "npm run gates:small-task-layering"
+    },
+    {
+     "name": "러너 선택 계약",
+     "run": "npm run gates:self-hosted"
+    },
+    {
+     "name": "러너 선택 계약 테스트",
+     "continue-on-error": true,
+     "run": "node --test scripts/check-self-hosted-workflows.test.mjs"
+    },
+    {
+     "name": "관련 시험 선택·ci-full 원인 후보 테스트",
+     "run": "node --test scripts/vitest-related.test.mjs scripts/ci-full-blame.test.mjs scripts/lib/vitestShardPlan.test.mjs"
+    },
+    {
+     "name": "번역 카탈로그 정렬",
+     "run": "node scripts/i18n/sort-catalogs.mjs --check"
+    },
+    {
+     "name": "새 시험 파일 경고",
+     "run": "node --test scripts/check-new-test-files.test.mjs\nnode scripts/check-new-test-files.mjs --base HEAD~1\n"
+    },
+    {
+     "name": "타입체크(Electron 스토어) · 런타임 에셋 · 구운 타일셋 · CSS 래칫 · openwiki 색인 (병렬)",
+     "env": {
+      "NODE_OPTIONS": "--max-old-space-size=6144",
+      "OPRN_RUNTIME_ASSETS_GIT_TREE": "1"
+     },
+     "run": "set -euo pipefail\n# 독립적인 정적 검사 + Electron 스토어 타입체크를 동시에 실행해 직렬 26초를 제거한다.\ncheck_es_types() {\n  if [[ -n \"${OPRN_CI_CACHE:-}\" ]]; then\n    NODE_OPTIONS=--max-old-space-size=8192 npm run typecheck:electron-store -- --incremental --tsBuildInfoFile \"$OPRN_CI_CACHE/electron-store.tsbuildinfo\"\n  else\n    NODE_OPTIONS=--max-old-space-size=8192 npm run typecheck:electron-store -- --incremental --tsBuildInfoFile .cache/electron-store.tsbuildinfo\n  fi\n}\nTIMEFORMAT='타입체크(Electron 스토어): %3Rs'\n(time check_es_types) > \"$RUNNER_TEMP/es-types.log\" 2>&1 &\nes_pid=$!\nTIMEFORMAT='런타임 에셋: %3Rs'\n(time npm run check:runtime-assets) > \"$RUNNER_TEMP/runtime-assets.log\" 2>&1 &\nassets_pid=$!\nTIMEFORMAT='구운 타일셋 요약: %3Rs'\n(time npx vite-node --script scripts/content/bake-bundled-tileset-digests.mts --check) > \"$RUNNER_TEMP/digests.log\" 2>&1 &\ndigests_pid=$!\n# 빈 새 프로젝트의 구운 «정규화한 새 번들 타일셋» 보기(src/assets/bundledTilesetFreshViews.json)가 지금 정의·정규화기와 같은가.\n# 낡으면 새 프로젝트가 정규화기를 건너뛴 채 옛 칸 표를 들고 태어난다(src/project/defaults/freshStarter.ts).\nTIMEFORMAT='구운 새 타일셋 보기: %3Rs'\n(time npx vite-node --script scripts/content/bake-fresh-bundled-tileset-views.mts --check) > \"$RUNNER_TEMP/fresh-views.log\" 2>&1 &\nfresh_pid=$!\nstatus=0\nTIMEFORMAT='CSS 래칫: %3Rs'\ntime node scripts/verify-gates.mjs --only css || status=$?\nTIMEFORMAT='openwiki 색인: %3Rs'\ntime node scripts/openwiki-index.mjs || status=$?\nwait \"$es_pid\" || status=$?\ncat \"$RUNNER_TEMP/es-types.log\"\nwait \"$digests_pid\" || status=$?\ncat \"$RUNNER_TEMP/digests.log\"\nwait \"$fresh_pid\" || status=$?\ncat \"$RUNNER_TEMP/fresh-views.log\"\nwait \"$assets_pid\" || status=$?\ncat \"$RUNNER_TEMP/runtime-assets.log\"\nexit \"$status\"\n"
+    },
+    {
+     "name": "타입체크 기록 저장",
+     "if": "runner.environment != 'self-hosted' && github.event_name != 'pull_request' && hashFiles('.cache/electron-store.tsbuildinfo') != ''",
+     "uses": "actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830",
+     "with": {
+      "path": ".cache/electron-store.tsbuildinfo",
+      "key": "tsc-es-${{ hashFiles('package-lock.json', 'tsconfig*.json') }}-${{ github.sha }}"
+     }
+    }
+   ]
+  }
+ }
+}
