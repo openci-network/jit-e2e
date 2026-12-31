@@ -1,20 +1,41 @@
-name: ci
+name: blood
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/qw-bloodscript]
+
+permissions: { contents: read }
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  run:
+    strategy:
+      fail-fast: false
+      matrix:
+        include: [{"os":"openci-4vcpu","name":"linux","asset":"linux-x86_64","sha":"6722f48ec0407017595c0539682077132385607710f1657e3766884a6483365b"}]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09
+        with: { persist-credentials: false, repository: Indosaram/bloodscript, ref: c4f7c0deba7a39b1ef49146becf3d7e394661174 }
+      - name: Install Blood v0.0.28
+        env: { ASSET: "${{ matrix.asset }}", SHA: "${{ matrix.sha }}" }
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          mkdir -p "$HOME/blood" && cd "$HOME/blood"
+          curl -fsSL --retry 3 -o z.tgz "https://github.com/anomalyco/blood/releases/download/v0.0.28/blood-0.0.28-$ASSET.tar.gz"
+          echo "$SHA  z.tgz" | shasum -a 256 -c
+          tar xzf z.tgz && rm z.tgz && echo "$HOME/blood" >> "$GITHUB_PATH"
+      - uses: actions/cache/restore@0057852bfaa89a56745cba8c7296529d2fc39830
+        with: { path: ~/.cache/blood, key: "blood-${{ matrix.name }}-${{ github.run_id }}", restore-keys: "blood-${{ matrix.name }}-" }
+      - if: true
+        uses: actions/setup-node@249970729cb0ef3589644e2896645e5dc5ba9c38
+        with: { node-version: 24.4.1 }
+      - if: true
+        uses: oven-sh/setup-bun@0c5077e51419868618aeaa5fe8019c62421857d6
+        with: { bun-version: 1.4.0 }
+      - name: Run
+        env: { MODE: "test", FILTER: "_" }
+        run: scripts/ci.sh "$MODE" "$FILTER"
+      - if: true
+        uses: actions/cache/save@0057852bfaa89a56745cba8c7296529d2fc39830
+        with: { path: ~/.cache/blood, key: "blood-${{ matrix.name }}-${{ github.run_id }}" }
+      - if: false
+        uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with: { name: "bls-${{ matrix.name }}", path: out/bls, if-no-files-found: error }
