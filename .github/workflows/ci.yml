@@ -1,20 +1,104 @@
-name: ci
+name: Build
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/oss-binaryen]
+
+env:
+  BINARYEN_TOOLS: wasm-shell wasm-opt wasm-metadce wasm2js wasm-as wasm-dis wasm-ctor-eval wasm-reduce wasm-merge
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  build:
+    name: "Build with Emsdk:${{ matrix.emsdk }}"
+    runs-on: openci-16vcpu
+    permissions: { contents: read }
+    env:
+      CMAKE_EXE_LINKER_FLAGS: "-sMAXIMUM_MEMORY=4294967296 -sSINGLE_FILE"
+    strategy:
+      matrix:
+        emsdk: [ "tot", "latest" ]
+      fail-fast: false
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
-        run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+    - uses: actions/setup-node@v6
+      with:
+        node-version: '24'
+    - name: "Set up Emsdk"
+      uses: emscripten-core/setup-emsdk@v15
+      with:
+        version: ${{ matrix.emsdk }}
+    - name: "Set up CMake"
+      uses: lukka/get-cmake@latest
+      with:
+        cmakeVersion: 3.31.11
+        ninjaVersion: latest
+    - name: "Check out repository"
+      uses: actions/checkout@v6
+      with:
+        submodules: false
+        repository: AssemblyScript/binaryen.js
+        ref: dcc6a3843b636ada08a6fc1f263d2c9a94e8a391
+    - name: "Set up repository"
+      run: |
+        git submodule update --init --remote --merge --recursive
+        cd ./binaryen
+        git log -n1
+        cd ..
+    - name: "Determine version"
+      run: |
+        npm install
+        VERSION=`node scripts/version`
+        echo "VERSION=$VERSION" >> $GITHUB_ENV
+        if [[ $VERSION != *nightly* ]]; then
+          echo "Building release v$VERSION ...";
+          TAG=`node scripts/version tag`
+          # Include the wasm-opt link fix (WebAssembly/binaryen#9457).
+          if [[ $TAG == version_134 ]]; then
+            TAG=e5fd1a39089458130c3b110608627b9577169228
+          fi
+          echo "Resetting to $TAG ..."
+          cd ./binaryen
+          git reset --hard "$TAG"
+          git log -n1
+          cd ..
+          echo "RELEASE=1" >> $GITHUB_ENV
+        else
+          echo "Building nightly v$VERSION ...";
+          echo "RELEASE=" >> $GITHUB_ENV
+        fi
+    - name: "Build binaryen.js"
+      run: |
+        mkdir -p ./binaryen/build
+        cd ./binaryen/build
+        source $EMSDK/emsdk_env.sh
+        emcc --version
+        emcmake cmake .. -G Ninja \
+           -DCMAKE_BUILD_TYPE=Release \
+           -DCMAKE_EXE_LINKER_FLAGS="$CMAKE_EXE_LINKER_FLAGS" \
+           -DENABLE_WERROR=OFF \
+           -DBUILD_TOOLS=ON \
+           -DBUILD_STATIC_LIB=OFF \
+           -DBUILD_TESTS=OFF \
+           -DBUILD_FUZZTEST=OFF
+        emmake ninja
+        cd ../..
+        npm run bundle
+    - name: "Test binaryen.js"
+      run: |
+        node ./tests/sanity
+    - name: "Build tools"
+      run: |
+        mkdir -p ./bin
+        cd ./binaryen/build
+        for tool in ${{ env.BINARYEN_TOOLS }}; do
+          if [ ! -f "./bin/$tool.js" ]; then
+            echo "Missing tool: $tool"
+            exit 1
+          fi
+          echo '#!/usr/bin/env node' > "../../bin/$tool"
+          cat "./bin/$tool.js" >> "../../bin/$tool"
+          chmod +x "../../bin/$tool"
+        done
+        cd ../..
+    - name: "Test tools"
+      run: |
+        for tool in ${{ env.BINARYEN_TOOLS }}; do
+          "./bin/$tool" --help
+        done
