@@ -1,20 +1,65 @@
-name: ci
+name: release
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/oss-gdnc]
+
+permissions:
+  contents: read
+
+env:
+  ZIG_VERSION: 0.17.1
+  # The commit of the emsdk tag for zig_build.emscripten_version(): updated
+  # with it (docs/UPGRADING.md, step 7).
+  EMSDK_COMMIT: 35ff8a6d150541276abbc6bae512ca90bcfbe220
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  runtime:
+    name: runtime pack (${{ matrix.target }})
+    strategy:
+      fail-fast: false
+      matrix:
+        target: [web-nothreads, web-threads]
+    runs-on: openci-16vcpu
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
+      - uses: actions/checkout@v7
+        with:
+          submodules: recursive
+          repository: anomaleigh/gdnc
+          ref: 3288b3ddbe667ea407ed7431714d1a80935f8e8c
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.13"
+      # By commit, not tag: the zig it installs ships in every host pack
+      # (package_toolchain.py), and a tag can be moved to other code.
+      - uses: mlugg/setup-zig@d1434d08867e3ee9daa34448df10607b98908d29 # v2.2.1
+        with:
+          version: ${{ env.ZIG_VERSION }}
+      - name: Install Emscripten, in the version Godot's web templates are built with
+        if: startsWith(matrix.target, 'web-')
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          set -euo pipefail
+          version=$(python -c "import sys; sys.path.insert(0, 'tools'); import zig_build; print(zig_build.emscripten_version())")
+          git clone --depth 1 --branch "$version" https://github.com/emscripten-core/emsdk.git "$RUNNER_TEMP/emsdk"
+          # The commit too: a tag can be moved to other code.
+          commit=$(git -C "$RUNNER_TEMP/emsdk" rev-parse HEAD)
+          if [ "$commit" != "$EMSDK_COMMIT" ]; then
+            echo "::error::emsdk $version is commit $commit, not EMSDK_COMMIT ($EMSDK_COMMIT)"
+            exit 1
+          fi
+          python "$RUNNER_TEMP/emsdk/emsdk.py" install "$version"
+          python "$RUNNER_TEMP/emsdk/emsdk.py" activate "$version"
+          echo "EMSDK=$RUNNER_TEMP/emsdk" >> "$GITHUB_ENV"
+      - name: Install what Godot's own build needs
+        if: startsWith(matrix.target, 'web-')
+        # pkg-config: Godot's build runs it on Linux whatever it builds for.
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq pkg-config
+          python -m pip install scons==4.11.1 "zstandard==0.26.0; python_version < '3.14'"
+      - name: Build the runtime pack
+        run: python tools/package_toolchain.py --runtime-only --zip --targets ${{ matrix.target }}
+      - uses: actions/upload-artifact@v7
+        with:
+          name: runtime-${{ matrix.target }}
+          path: build/toolchain/gdnc-runtime-*.zip*
+          if-no-files-found: error
+
