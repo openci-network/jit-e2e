@@ -1,20 +1,29 @@
-name: ci
+name: sysbox docker
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/sbx-docker]
+permissions: { contents: read }
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  build:
+    runs-on: sysbox-test
+    timeout-minutes: 20
+    services:
+      redis: { image: 'redis:7', ports: ['6379:6379'], options: '--health-cmd "redis-cli ping" --health-interval 3s' }
+    steps:
+      - run: sudo apt-get update -qq && sudo apt-get install -y -qq redis-tools && redis-cli -h 127.0.0.1 ping
+      - uses: docker/setup-buildx-action@v3
+      - run: |
+          mkdir app; cd app; printf 'FROM golang:1.24 AS b\nWORKDIR /s\nRUN printf "package main\\nfunc main(){println(42)}" > m.go && go mod init m && CGO_ENABLED=0 go build -o /m m.go\nFROM alpine:3.20\nRUN apk add --no-cache curl\nCOPY --from=b /m /m\nCMD ["/m"]\n' > Dockerfile
+      - uses: docker/build-push-action@v6
+        with: { context: app, load: true, tags: 't:1' }
+      - run: |
+          docker run --rm t:1; docker run --rm --privileged alpine:3.20 sh -c 'mount -t tmpfs x /mnt && echo privileged-ok' || echo "privileged 안 됨"
+          docker network create n; docker run -d --name web --network n nginx:alpine; sleep 2; docker run --rm --network n alpine:3.20 wget -qO- web | head -4
+          printf 'services:\n  a: { image: "alpine:3.20", command: "echo compose-ok" }\n' > c.yml; docker compose -f c.yml up; docker info --format '{{.Driver}} {{.CgroupVersion}}'
+  in-container:
+    runs-on: sysbox-test
+    timeout-minutes: 10
+    container: { image: 'node:22' }
     steps:
       - uses: actions/checkout@v4
-      - name: unit test
-        run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+      - run: node --version && id
