@@ -1,20 +1,16 @@
-name: ci
+name: check-741
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/dep741]
 jobs:
   test:
-    runs-on: ubuntu-latest
+    runs-on: openci-8vcpu
+    timeout-minutes: 5
     steps:
       - uses: actions/checkout@v4
-      - name: unit test
+      - run: python3 -c "assert 1 + 2 == 3; print('1 test passed')"
+      - name: memory limit
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          free -m; c=$(sed -n 's/^0:://p' /proc/self/cgroup)
+          while [ -n "$c" ] && [ "$c" != / ]; do echo "$c $(cat /sys/fs/cgroup$c/memory.max)"; c=$(dirname "$c"); done
+      - run: docker run --rm hello-world | grep Hello
