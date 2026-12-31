@@ -1,20 +1,75 @@
-name: ci
-on:
-  pull_request:
-  push:
-    branches: [main]
-jobs:
-  test:
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
-      - name: unit test
-        run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+{
+ "name": "Linux Build",
+ "on": {
+  "push": {
+   "branches": [
+    "check/sbx-audio"
+   ]
+  }
+ },
+ "jobs": {
+  "build": {
+   "name": "Linux ${{ matrix.backend }}",
+   "runs-on": "sysbox-test",
+   "strategy": {
+    "fail-fast": false,
+    "matrix": {
+     "include": [
+      {
+       "backend": "vulkan",
+       "enable_vulkan": "ON",
+       "cc": "gcc-13",
+       "cxx": "g++-13"
+      },
+      {
+       "backend": "cpu-clang",
+       "enable_vulkan": "OFF",
+       "cc": "clang-18",
+       "cxx": "clang++-18"
+      }
+     ]
+    }
+   },
+   "env": {
+    "CC": "${{ matrix.cc }}",
+    "CXX": "${{ matrix.cxx }}",
+    "BUILD_DIR": "build/ci-linux-${{ matrix.backend }}"
+   },
+   "steps": [
+    {
+     "name": "Checkout",
+     "uses": "actions/checkout@v4",
+     "with": {
+      "repository": "kigner/audio.cpp-webui",
+      "ref": "1408a1377678d8501dedfe5fa7710dc0c0d30ec3"
+     }
+    },
+    {
+     "name": "Check loader/spec sync",
+     "run": "python3 tools/check_loader_catalog_sync.py --self-test\npython3 tools/check_loader_catalog_sync.py\n"
+    },
+    {
+     "name": "Install dependencies",
+     "run": "sudo apt-get update\nsudo apt-get install -y gcc-13 g++-13 cmake make glslc libvulkan-dev spirv-headers\n"
+    },
+    {
+     "name": "Install Clang",
+     "if": "matrix.backend == 'cpu-clang'",
+     "run": "sudo apt-get install -y clang-18 libomp-18-dev"
+    },
+    {
+     "name": "Configure",
+     "run": "cmake -S . -B \"$BUILD_DIR\" \\\n  -DCMAKE_BUILD_TYPE=Debug \\\n  -DAUDIOCPP_VERSION=ci \\\n  -DENGINE_ENABLE_CUDA=OFF \\\n  -DENGINE_ENABLE_VULKAN=${{ matrix.enable_vulkan }} \\\n  -DENGINE_BUILD_TESTS=ON\n"
+    },
+    {
+     "name": "Build",
+     "run": "cmake --build \"$BUILD_DIR\" --parallel \"$(nproc)\" --target audiocpp_cli audiocpp_server audiocpp_gguf\n"
+    },
+    {
+     "name": "Build and run unit tests",
+     "run": "cmake --build \"$BUILD_DIR\" --parallel \"$(nproc)\"\nctest --test-dir \"$BUILD_DIR\" --output-on-failure --parallel 4\n"
+    }
+   ]
+  }
+ }
+}
