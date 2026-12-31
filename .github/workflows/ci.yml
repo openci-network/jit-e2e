@@ -1,20 +1,99 @@
-name: ci
-on:
-  pull_request:
+name: rdgate before
+'on':
   push:
-    branches: [main]
+    branches:
+    - check/rdgate-before
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  rust-check:
+    name: rust-check ${{ matrix.leg }}
+    runs-on: ${{ matrix.platform }}
+    env:
+      CMAKE_POLICY_VERSION_MINIMUM: '3.5'
+      CARGO_BUILD_JOBS: '1'
+      CARGO_INCREMENTAL: '0'
+      CARGO_PROFILE_DEV_DEBUG: '0'
+      CARGO_PROFILE_TEST_DEBUG: '0'
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+        - leg: github
+          platform: ubuntu-24.04
+          os_name: linux
+          target: x86_64-unknown-linux-gnu
+        - leg: openci
+          platform: openci-4vcpu
+          os_name: linux
+          target: x86_64-unknown-linux-gnu
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
-        run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+    - name: 'Checkout repository (submodules: recursive)'
+      uses: actions/checkout@v4
+      with:
+        submodules: recursive
+        fetch-depth: 0
+        repository: Project-Maho/ferryx-rdgate
+        ref: 63e312fb989130ed4d8a1ef0dfbf59c36aaf66f9
+    - name: Setup Zig
+      uses: mlugg/setup-zig@v2
+      with:
+        version: 0.17.0
+        use-cache: false
+    - name: Install Linux system dependencies
+      if: matrix.os_name == 'linux'
+      run: "sudo apt-get update\nsudo apt-get install -y --no-install-recommends \\\n  libwebkit2gtk-4.1-dev \\\n  build-essential \\\n  curl \\\n  wget \\\n  file \\\n  libxdo-dev \\\n  libssl-dev \\\n  libayatana-appindicator3-dev \\\n  librsvg2-dev \\\n  patchelf \\\n  libasound2-dev \\\n  clang \\\n  libclang-dev \\\n  libpipewire-0.3-dev \\\n  libspa-0.2-dev \\\n  libdbus-1-dev \\\n  libva-dev \\\n  libdrm-dev \\\n  libgbm-dev \\\n  libegl-dev \\\n  libgl-dev \\\n  libxcb1-dev \\\n  libxcb-shm0-dev \\\n  libxcb-randr0-dev \\\n  libxcb-xfixes0-dev \\\n  libx11-dev \\\n  libxext-dev \\\n  libxrandr-dev \\\n  libxfixes-dev \\\n  libxtst-dev \\\n  libxi-dev \\\n  libevdev-dev \\\n  libudev-dev\n"
+    - name: Setup Bun
+      uses: oven-sh/setup-bun@v2
+      with:
+        bun-version: latest
+    - name: Setup Rust toolchain
+      uses: dtolnay/rust-toolchain@master
+      with:
+        toolchain: 1.100.1
+        components: clippy, rustfmt
+        targets: ${{ matrix.target }}
+    - name: Cache Rust dependencies
+      uses: swatinem/rust-cache@v2
+      with:
+        workspaces: ./src-tauri -> target
+        save-if: true
+        shared-key: ${{ matrix.leg }}
+    - name: Configure sccache
+      uses: ./.github/actions/configure-sccache
+      with:
+        access-key-id: ${{ secrets.SCCACHE_S3_ACCESS_KEY_ID }}
+        secret-access-key: ${{ secrets.SCCACHE_S3_SECRET_ACCESS_KEY }}
+        endpoint: ${{ vars.SCCACHE_S3_ENDPOINT }}
+    - name: Configure git identity for fixture repositories
+      shell: bash
+      run: 'git config --global user.name "ferryx-ci"
+
+        git config --global user.email "ferryx-ci@users.noreply.github.com"
+
+        git config --global init.defaultBranch main
+
+        '
+    - name: Isolate TMPDIR for fixture repositories
+      if: matrix.os_name == 'linux'
+      shell: bash
+      run: 'ISOLATED_TMPDIR="${RUNNER_TEMP}/ferryx-ci-tmp"
+
+        mkdir -p "$ISOLATED_TMPDIR"
+
+        echo "TMPDIR=$ISOLATED_TMPDIR" >> "$GITHUB_ENV"
+
+        echo "GIT_CEILING_DIRECTORIES=$ISOLATED_TMPDIR" >> "$GITHUB_ENV"
+
+        '
+    - name: Install Node/Bun dependencies
+      run: 'bun install --frozen-lockfile || bun install
+
+        bun install --cwd ui --frozen-lockfile || bun install --cwd ui
+
+        '
+    - name: Build Frontend UI (required for Tauri asset embed)
+      run: bun run --cwd ui build
+    - name: Fetch FFmpeg SDK (remote-desktop)
+      run: bun scripts/fetch-ffmpeg.mjs --target ${{ matrix.target }}
+    - name: Cargo Check
+      run: cargo check --manifest-path src-tauri/Cargo.toml --features server --target ${{ matrix.target }}
+    timeout-minutes: 90
