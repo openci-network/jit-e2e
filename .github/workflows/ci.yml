@@ -1,20 +1,93 @@
-name: ci
+name: clang check
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/clang]
+
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  clang:
+    name: clang ${{ matrix.at }} ${{ matrix.try }}
+    runs-on: ${{ matrix.at }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - { at: ubuntu-24.04, try: 1 }
+          - { at: openci-4vcpu, try: 1 }
+          - { at: openci-16vcpu, try: 1 }
+          - { at: openci-16vcpu, try: 2 }
+    env:
+      CC: clang-18
+      CXX: clang++-18
+      BUILD_DIR: build/ci-linux-cpu-clang
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
+      - name: Checkout
+        uses: actions/checkout@v4
+        with: { repository: kigner/audio.cpp-webui, ref: 1408a1377678d8501dedfe5fa7710dc0c0d30ec3 }
+
+      - name: Check loader/spec sync
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          python3 tools/check_loader_catalog_sync.py --self-test
+          python3 tools/check_loader_catalog_sync.py
+
+      - name: Install dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y gcc-13 g++-13 cmake make glslc libvulkan-dev spirv-headers
+
+      - name: Install Clang
+        run: sudo apt-get install -y clang-18 libomp-18-dev
+
+      - name: Machine
+        run: |
+          echo "HOSTINFO $(lscpu | sed -n 's/^Model name: *//p' | head -1) | $(nproc) CPU | $(uname -r) | $(free -g | awk '/Mem/{print $2}') GiB | boot $(cut -c1-8 /proc/sys/kernel/random/boot_id)"
+          lscpu | grep -E 'Model|Stepping|Hypervisor|BIOS' || true; df -hT . /tmp | cat
+          sudo dmesg 2>/dev/null | grep -iE 'mce|machine check|hardware error|edac|I/O error|ext4.*error|corrupt|segfault' | tail -20 || true
+          cat > /tmp/hash.sh <<'E'
+          { git ls-files -z; } | xargs -0 -P8 -n64 sha256sum 2>/dev/null | sort -k2 > /tmp/src.$1
+          find -L /usr/lib/llvm-18/bin /usr/lib/llvm-18/lib/clang /usr/lib/x86_64-linux-gnu/libLLVM* /usr/lib/x86_64-linux-gnu/libclang-cpp* /usr/lib/gcc/x86_64-linux-gnu/13 /usr/include -type f -print0 | xargs -0 -P8 -n64 sha256sum 2>/dev/null | sort -k2 > /tmp/tool.$1
+          echo "HASH $1 소스 $(wc -l < /tmp/src.$1)개 $(sha256sum < /tmp/src.$1 | cut -c1-16) | 도구 $(wc -l < /tmp/tool.$1)개 $(sha256sum < /tmp/tool.$1 | cut -c1-16)"
+          E
+      - name: Configure
+        run: |
+          cmake -S . -B "$BUILD_DIR" \
+            -DCMAKE_BUILD_TYPE=Debug \
+            -DAUDIOCPP_VERSION=ci \
+            -DENGINE_ENABLE_CUDA=OFF \
+            -DENGINE_ENABLE_VULKAN=OFF \
+            -DENGINE_BUILD_TESTS=ON -DCMAKE_EXPORT_COMPILE_COMMANDS=ON
+
+      - name: Hash before build
+        run: bash /tmp/hash.sh before
+
+      - name: Build
+        run: |
+          cmake --build "$BUILD_DIR" --parallel "$(nproc)" --target audiocpp_cli audiocpp_server audiocpp_gguf
+
+      - name: Hash after build
+        if: always()
+        run: |
+          bash /tmp/hash.sh after
+          sync; sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches' && echo "캐시 비움" || echo "캐시 못 비움"
+          bash /tmp/hash.sh disk
+          for a in after disk; do for k in src tool; do diff /tmp/$k.before /tmp/$k.$a > /tmp/d && echo "SAME $k before=$a" || { echo "DIFF $k before!=$a"; head -20 /tmp/d; }; done; done
+          git status --porcelain | head; sudo dpkg -V clang-18 libclang-cpp18 libllvm18t64 libllvm18 libclang-common-18-dev 2>/dev/null | head || true
+          sudo dmesg 2>/dev/null | grep -iE 'mce|machine check|hardware error|I/O error|corrupt|segfault' | tail -20 || true
+      - name: Compile ggml-quants.c many times
+        if: always()
+        run: |
+          python3 - <<'P'
+          import json, os, subprocess, hashlib, collections, concurrent.futures as f
+          c = next(x for x in json.load(open(os.environ["BUILD_DIR"] + "/compile_commands.json")) if x["file"].endswith("ggml-quants.c"))
+          base = c["command"].rsplit(" -o ", 1)[0]
+          def one(i):
+              o = f"/tmp/q{i % 64}.{i}.o"
+              r = subprocess.run(f"{base} -o {o} -c {c['file']}", shell=True, cwd=c["directory"], capture_output=True, text=True, errors="replace")
+              h = hashlib.sha256(open(o, "rb").read()).hexdigest()[:16] if os.path.exists(o) else "-"
+              if os.path.exists(o): os.remove(o)
+              return r.returncode, h, r.stderr[:600] if r.returncode else ""
+          with f.ThreadPoolExecutor(os.cpu_count()) as p: rs = list(p.map(one, range(300)))
+          print("LOOP", collections.Counter((a, b) for a, b, _ in rs))
+          bad = [e for a, _, e in rs if a]; print("\n".join(bad[:3]))
+          raise SystemExit(bool(bad) or len({b for _, b, _ in rs}) != 1)
+          P
