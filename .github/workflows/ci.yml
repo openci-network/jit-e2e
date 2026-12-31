@@ -1,20 +1,63 @@
-name: ci
+name: tail fix
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/tailfix]
+permissions: { contents: read }
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  tail:
+    name: fix ${{ matrix.at }}
+    runs-on: ${{ matrix.at }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [openci-16vcpu]
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
+      - name: Check
+        shell: bash
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          set +e
+          echo "HOST $(lscpu | sed -n 's/^Model name: *//p' | head -1) | $(uname -r)"; grep -E 'squashfs|overlay' /proc/self/mountinfo | cut -c1-300; cat /proc/filesystems | grep squash
+          cd /tmp; cat > tail.c <<'E'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+          #include <sys/stat.h>
+          // stdin: paths. Bytes between the end of a file and the end of its last page must read as zero (mmap(2)).
+          int main(int c, char **v) {
+            char p[4096]; long files = 0, bad = 0; int show = atoi(v[1]);
+            while (fgets(p, sizeof p, stdin)) {
+              p[strcspn(p, "\n")] = 0; struct stat s; int f = open(p, O_RDONLY); if (f < 0) continue;
+              if (!fstat(f, &s) && S_ISREG(s.st_mode) && s.st_size % 4096) {
+                off_t at = s.st_size / 4096 * 4096; unsigned char *m = mmap(0, 4096, PROT_READ, MAP_PRIVATE, f, at);
+                if (m != MAP_FAILED) { files++; int n = 0; for (int i = s.st_size % 4096; i < 4096; i++) n += m[i] != 0;
+                  if (n) { bad++; if (show-- > 0) printf("  BADTAIL %s size %ld nonzero %d\n", p, (long)s.st_size, n); } munmap(m, 4096); }
+              }
+              close(f);
+            }
+            printf("files %ld bad %ld\n", files, bad); return 0;
+          }
+          E
+          gcc -O2 -o tail tail.c || exit 1
+          H=$(clang-18 -print-resource-dir)/include
+          sudo apt-get -qq update; sudo apt-get install -y -qq squashfs-tools erofs-utils >/dev/null 2>&1; mksquashfs -version | head -1
+          W=$HOME/tf; mkdir -p $W/src; cp -rL $H $W/src/include; for f in bash curl cpack containerd-shim-runc-v2; do cp -L /usr/bin/$f $W/src/; done; echo "SOURCE $(find $W/src -type f | ./tail 3)"
+          try() { # <name> <type> <image>
+            mkdir -p $W/m; sudo mount -t $2 -o loop,ro $W/$3 $W/m || { echo "RESULT $1 mount failed"; sudo dmesg | tail -3; return; }
+            for r in 1 2 3; do
+              sudo sh -c 'echo 3 > /proc/sys/vm/drop_caches'
+              [ $r = 2 ] && find $W/m -type f -print0 | xargs -0 -P16 -n1 cat > /dev/null
+              ok=0; for i in $(seq 10); do clang-18 -nostdinc -isystem $W/m/include -isystem /usr/include/x86_64-linux-gnu -isystem /usr/include -O2 -c a.c -o a.o 2>/dev/null && ok=$((ok+1)); done
+              echo "RESULT $1 round $r clang $ok/10 $(find $W/m -type f | ./tail 0) image $(stat -c %s $W/$3)"
+            done
+            diff -r $W/src $W/m > /dev/null && echo "RESULT $1 content same" || echo "RESULT $1 content DIFFERS"; sudo umount $W/m; }
+          printf '#include <immintrin.h>\nint f(void){return 0;}\n' > a.c
+          Z="-comp zstd -Xcompression-level 12 -quiet -no-progress"
+          mksquashfs $W/src $W/a $Z > /dev/null; try default squashfs a
+          mksquashfs $W/src $W/b $Z -always-use-fragments > /dev/null; try always-use-fragments squashfs b
+          mksquashfs $W/src $W/c $Z -b 4096 > /dev/null; try block-4k squashfs c
+          mkfs.erofs -zlz4hc $W/d $W/src > /dev/null 2>&1; try erofs erofs d
+          true
