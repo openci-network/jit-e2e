@@ -1,20 +1,63 @@
-name: ci
+name: tail real image
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/tailreal]
+permissions: { contents: read }
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  tail:
+    name: real ${{ matrix.at }}
+    runs-on: ${{ matrix.at }}
+    timeout-minutes: 40
+    strategy:
+      fail-fast: false
+      matrix:
+        at: [openci-16vcpu]
     steps:
-      - uses: actions/checkout@v4
-      - name: unit test
+      - name: Check
+        shell: bash
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          set +e
+          echo "HOST $(lscpu | sed -n 's/^Model name: *//p' | head -1) | $(uname -r)"; grep -E 'squashfs|overlay' /proc/self/mountinfo | cut -c1-300; cat /proc/filesystems | grep squash
+          cd /tmp; cat > tail.c <<'E'
+          #include <stdio.h>
+          #include <stdlib.h>
+          #include <string.h>
+          #include <fcntl.h>
+          #include <unistd.h>
+          #include <sys/mman.h>
+          #include <sys/stat.h>
+          // stdin: paths. Bytes between the end of a file and the end of its last page must read as zero (mmap(2)).
+          int main(int c, char **v) {
+            char p[4096]; long files = 0, bad = 0; int show = atoi(v[1]);
+            while (fgets(p, sizeof p, stdin)) {
+              p[strcspn(p, "\n")] = 0; struct stat s; int f = open(p, O_RDONLY); if (f < 0) continue;
+              if (!fstat(f, &s) && S_ISREG(s.st_mode) && s.st_size % 4096) {
+                off_t at = s.st_size / 4096 * 4096; unsigned char *m = mmap(0, 4096, PROT_READ, MAP_PRIVATE, f, at);
+                if (m != MAP_FAILED) { files++; int n = 0; for (int i = s.st_size % 4096; i < 4096; i++) n += m[i] != 0;
+                  if (n) { bad++; if (show-- > 0) printf("  BADTAIL %s size %ld nonzero %d\n", p, (long)s.st_size, n); } munmap(m, 4096); }
+              }
+              close(f);
+            }
+            printf("files %ld bad %ld\n", files, bad); return 0;
+          }
+          E
+          gcc -O2 -o tail tail.c || exit 1
+          printf '#include <immintrin.h>\nint f(void){return 0;}\n' > a.c
+          gcc -O2 -static -o tail tail.c
+          cat > vm.sh <<'E'
+          cd /v; mkdir -p t/m; cp /j/tail /j/a.c t/; I=/v/image; now() { date +%s%3N; }
+          echo "RESULT image $(stat -c %s $I) bytes, disk $(df -h /v | tail -1)"
+          drop() { sync; echo 3 > /proc/sys/vm/drop_caches; }
+          check() { # <name> <root>
+            drop; ok=0; mkdir -p $2/tmp 2>/dev/null; for i in $(seq 10); do chroot $2 /usr/bin/clang-18 -O2 -x c -c - -o /dev/null < t/a.c 2>/dev/null && ok=$((ok+1)); done
+            a=$(now); s=$(find $2/usr $2/opt -xdev -type f 2>/dev/null | t/tail 0); echo "RESULT $1 clang $ok/10 | $s | scan $(( $(now)-a )) ms"; }
+          mount -t squashfs -o loop,ro $I t/m; check squashfs-now t/m
+          b=$(mountpoint -d t/m); echo "RESULT bdi $b read_ahead_kb $(cat /sys/class/bdi/$b/read_ahead_kb)"
+          echo 0 > /sys/class/bdi/$b/read_ahead_kb && check readahead-0 t/m; echo 4 > /sys/class/bdi/$b/read_ahead_kb && check readahead-4k t/m; umount t/m
+          drop; a=$(now); unsquashfs -q -n -d t/un $I > /dev/null; sync; echo "RESULT unpack-to-disk $(( $(now)-a )) ms, $(du -sm t/un | cut -f1) MB"; check unpacked t/un
+          for o in "always-use-fragments|-always-use-fragments" "block-4k|-b 4096"; do n=${o%%|*}; a=$(now); mksquashfs t/un t/n.sqfs -noappend -root-mode 0755 -comp zstd -Xcompression-level 12 ${o#*|} -quiet -no-progress > /dev/null
+            echo "RESULT $n made in $(( $(now)-a )) ms, $(stat -c %s t/n.sqfs) bytes"; mount -t squashfs -o loop,ro t/n.sqfs t/m; check $n t/m; umount t/m; done
+          rm -rf t
+          E
+          docker run --rm --privileged -v /var/lib/oci-root:/v -v /tmp:/j ubuntu:24.04 bash -c 'apt-get -qq update; apt-get install -y -qq squashfs-tools >/dev/null 2>&1; mksquashfs -version | head -1; bash /j/vm.sh'
+          true
