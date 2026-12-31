@@ -1,20 +1,101 @@
-name: ci
+name: cache-measure
 on:
-  pull_request:
   push:
-    branches: [main]
+    branches: [check/cache-measure-ib1]
 jobs:
-  test:
-    runs-on: ubuntu-latest
+  measure:
+    runs-on: openci-4vcpu
+    timeout-minutes: 45
     steps:
       - uses: actions/checkout@v4
-      - name: unit test
+      - name: prepare
+        env: { PASS: "${{ secrets.CACHE_MEASURE }}" }
         run: |
-          python3 - <<'EOF'
-          def add(a, b):
-              return a + b
-          assert add(1, 2) == 3
-          print("1 test passed")
-          EOF
-      - name: runner info
-        run: echo "runner=$RUNNER_NAME os=$RUNNER_OS"
+          mkdir -p /tmp/cm c500 c2000; cp plane.mjs /tmp/cm/
+          openssl enc -d -aes-256-cbc -pbkdf2 -pass env:PASS -in urls.enc | gunzip > /tmp/cm/urls.json
+          node -e 'require("fs").writeFileSync("/tmp/cm/p", JSON.parse(require("fs").readFileSync("/tmp/cm/urls.json")).program)'
+          curl -sf -o /tmp/cm/superci-cache -K <(echo "url = \"$(cat /tmp/cm/p)\""); chmod +x /tmp/cm/superci-cache; rm /tmp/cm/p
+          nproc; free -m | sed -n 2p; df -h . | tail -1; curl -s --max-time 5 https://ipinfo.io/json | grep -E 'city|country|org' || true
+          for i in $(seq 25); do openssl rand -out c500/f$i 20000000; done; for i in $(seq 40); do openssl rand -out c2000/f$i 50000000; done
+          E=$(dirname $(dirname $(dirname $(ls -d /proc/*/exe 2>/dev/null | xargs -r -n1 sudo readlink 2>/dev/null | grep -m1 'externals/node' || sudo find / -path '*externals/node*/bin/node' -not -path '/proc/*' 2>/dev/null | head -1))))
+          echo "externals $E"; echo "EXT=$E" >> $GITHUB_ENV
+          (setsid nohup node /tmp/cm/plane.mjs > /tmp/cm/plane.log 2>&1 &)
+          sudo /tmp/cm/superci-cache wrap $E
+      - name: gh 1 switch
+        run: |
+          sudo pkill -f 'superci-cache serve' || true; sudo rm -f $EXT/superci-cache.address
+      - name: gh 1 save 500
+        uses: actions/cache/save@v4
+        with: { path: c500, key: gh-ib1-500-1 }
+      - run: sha256sum c500/* | sha256sum > /tmp/cm/sum; rm -rf c500; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: gh 1 restore 500
+        uses: actions/cache/restore@v4
+        with: { path: c500, key: gh-ib1-500-1 }
+      - run: sha256sum c500/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - name: gh 1 save 2000
+        uses: actions/cache/save@v4
+        with: { path: c2000, key: gh-ib1-2000-1 }
+      - run: sha256sum c2000/* | sha256sum > /tmp/cm/sum; rm -rf c2000; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: gh 1 restore 2000
+        uses: actions/cache/restore@v4
+        with: { path: c2000, key: gh-ib1-2000-1 }
+      - run: sha256sum c2000/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - name: sc 1 switch
+        run: |
+          (sudo -E SUPERCI_CACHE_PLANE=http://127.0.0.1:9100 SUPERCI_CACHE_LISTEN=127.0.0.1 setsid nohup /tmp/cm/superci-cache serve $EXT > /tmp/cm/serve.log 2>&1 &); sleep 1; cat $EXT/superci-cache.address
+      - name: sc 1 save 500
+        uses: actions/cache/save@v4
+        with: { path: c500, key: sc-ib1-500-1 }
+      - run: sha256sum c500/* | sha256sum > /tmp/cm/sum; rm -rf c500; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: sc 1 restore 500
+        uses: actions/cache/restore@v4
+        with: { path: c500, key: sc-ib1-500-1 }
+      - run: sha256sum c500/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - name: sc 1 save 2000
+        uses: actions/cache/save@v4
+        with: { path: c2000, key: sc-ib1-2000-1 }
+      - run: sha256sum c2000/* | sha256sum > /tmp/cm/sum; rm -rf c2000; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: sc 1 restore 2000
+        uses: actions/cache/restore@v4
+        with: { path: c2000, key: sc-ib1-2000-1 }
+      - run: sha256sum c2000/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - run: cat /tmp/cm/serve.log | grep -E 'save|restore'
+      - name: sc 2 switch
+        run: |
+          (sudo -E SUPERCI_CACHE_PLANE=http://127.0.0.1:9100 SUPERCI_CACHE_LISTEN=127.0.0.1 setsid nohup /tmp/cm/superci-cache serve $EXT > /tmp/cm/serve.log 2>&1 &); sleep 1; cat $EXT/superci-cache.address
+      - name: sc 2 save 500
+        uses: actions/cache/save@v4
+        with: { path: c500, key: sc-ib1-500-2 }
+      - run: sha256sum c500/* | sha256sum > /tmp/cm/sum; rm -rf c500; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: sc 2 restore 500
+        uses: actions/cache/restore@v4
+        with: { path: c500, key: sc-ib1-500-2 }
+      - run: sha256sum c500/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - name: sc 2 save 2000
+        uses: actions/cache/save@v4
+        with: { path: c2000, key: sc-ib1-2000-2 }
+      - run: sha256sum c2000/* | sha256sum > /tmp/cm/sum; rm -rf c2000; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: sc 2 restore 2000
+        uses: actions/cache/restore@v4
+        with: { path: c2000, key: sc-ib1-2000-2 }
+      - run: sha256sum c2000/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - run: cat /tmp/cm/serve.log | grep -E 'save|restore'
+      - name: gh 2 switch
+        run: |
+          sudo pkill -f 'superci-cache serve' || true; sudo rm -f $EXT/superci-cache.address
+      - name: gh 2 save 500
+        uses: actions/cache/save@v4
+        with: { path: c500, key: gh-ib1-500-2 }
+      - run: sha256sum c500/* | sha256sum > /tmp/cm/sum; rm -rf c500; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: gh 2 restore 500
+        uses: actions/cache/restore@v4
+        with: { path: c500, key: gh-ib1-500-2 }
+      - run: sha256sum c500/* | sha256sum | cmp - /tmp/cm/sum && echo same
+      - name: gh 2 save 2000
+        uses: actions/cache/save@v4
+        with: { path: c2000, key: gh-ib1-2000-2 }
+      - run: sha256sum c2000/* | sha256sum > /tmp/cm/sum; rm -rf c2000; sync; echo 3 | sudo tee /proc/sys/vm/drop_caches > /dev/null
+      - name: gh 2 restore 2000
+        uses: actions/cache/restore@v4
+        with: { path: c2000, key: gh-ib1-2000-2 }
+      - run: sha256sum c2000/* | sha256sum | cmp - /tmp/cm/sum && echo same
